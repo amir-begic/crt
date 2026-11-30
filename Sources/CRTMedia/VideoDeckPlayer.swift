@@ -1,0 +1,186 @@
+import AVFoundation
+import CoreMedia
+import CoreVideo
+import CRTCore
+import Foundation
+import os
+
+/// Holds pre-decoded Frame-0 `IOSurface`-backed `CVPixelBuffer` instances in Unified Memory
+/// for every pad in the active bank, enabling guaranteed 0-frame clip switching latency.
+public final class BankFrameZeroCache: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock<[UUID: CVPixelBuffer]>(initialState: [:])
+
+    public init() {}
+
+    public func prewarm(slots: [MediaSlot]) {
+        for slot in slots {
+            let path = slot.cachedProResPath ?? slot.sourcePath
+            let url = URL(fileURLWithPath: path)
+            guard FileManager.default.fileExists(atPath: path) else { continue }
+            Task.detached(priority: .utility) { [weak self] in
+                if let buffer = await Self.extractFrameZeroBuffer(from: url) {
+                    self?.lock.withLock { $0[slot.id] = buffer }
+                }
+            }
+        }
+    }
+
+    public func frameZero(for slotID: UUID) -> CVPixelBuffer? {
+        lock.withLock { $0[slotID] }
+    }
+
+    public func clear() {
+        lock.withLock { $0.removeAll() }
+    }
+
+    private static func extractFrameZeroBuffer(from url: URL) async -> CVPixelBuffer? {
+        let asset = AVURLAsset(url: url)
+        guard let reader = try? AVAssetReader(asset: asset),
+              let track = (try? await asset.loadTracks(withMediaType: .video))?.first else {
+            return nil
+        }
+        let settings: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return nil }
+        reader.add(output)
+        guard reader.startReading(),
+              let sample = output.copyNextSampleBuffer(),
+              let imageBuffer = CMSampleBufferGetImageBuffer(sample) else {
+            return nil
+        }
+        reader.cancelReading()
+        return imageBuffer
+    }
+}
+
+/// Zero-copy Unified Memory hardware video deck driven by Apple M4's ProRes/VideoToolbox engine.
+/// Supports seamless looping, continuous BPM-locked variable playback speed (0.25x..4.0x),
+/// and instantaneous beat-synced stutter jumps.
+public final class VideoDeckPlayer: @unchecked Sendable {
+    public let name: String
+
+    private let player = AVQueuePlayer()
+    private var looper: AVPlayerLooper?
+    private var videoOutput: AVPlayerItemVideoOutput?
+    private var currentSlot: MediaSlot?
+
+    private var lastValidPixelBuffer: CVPixelBuffer?
+    private var currentRate: Float = 1.0
+    private var stutterAnchorTime: CMTime?
+    private var lastStutterStep: Int = -1
+
+    private let pixelBufferLock = OSAllocatedUnfairLock<CVPixelBuffer?>(initialState: nil)
+
+    public init(name: String) {
+        self.name = name
+        self.player.isMuted = true
+        self.player.automaticallyWaitsToMinimizeStalling = false
+        self.player.actionAtItemEnd = .none
+    }
+
+    public var loadedSlot: MediaSlot? { currentSlot }
+
+    /// Loads a `MediaSlot` (preferring its hardware-cached ProRes `.mov`) with instant Frame-0 handoff.
+    public func load(slot: MediaSlot, frameZeroFallback: CVPixelBuffer? = nil) {
+        currentSlot = slot
+        stutterAnchorTime = nil
+        lastStutterStep = -1
+
+        if let f0 = frameZeroFallback {
+            pixelBufferLock.withLock { $0 = f0 }
+            lastValidPixelBuffer = f0
+        }
+
+        let path = slot.cachedProResPath ?? slot.sourcePath
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: path) else { return }
+
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let item = AVPlayerItem(asset: asset)
+
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
+        output.suppressesPlayerRendering = true
+        item.add(output)
+
+        player.pause()
+        looper?.disableLooping()
+        player.removeAllItems()
+
+        self.videoOutput = output
+        self.looper = AVPlayerLooper(player: player, templateItem: item)
+        player.playImmediately(atRate: currentRate)
+    }
+
+    public func stop() {
+        player.pause()
+        looper?.disableLooping()
+        looper = nil
+        player.removeAllItems()
+        videoOutput = nil
+        currentSlot = nil
+        pixelBufferLock.withLock { $0 = nil }
+    }
+
+    /// Updates playback rate smoothly to lock onto live Rekordbox BPM, and optionally applies
+    /// beat-synced stutter loops (`1/8` or `1/16` note slices) while a K.O. II stutter pad is held.
+    public func syncToClock(
+        beat: BeatSnapshot,
+        speedMultiplier: Double = 1.0,
+        stutterDivision: Double? = nil
+    ) {
+        guard let slot = currentSlot else { return }
+
+        let targetRate = Float(BeatMath.playbackRate(
+            liveBPM: beat.bpm,
+            clipNativeBPM: slot.nativeBPM,
+            userSpeedMultiplier: speedMultiplier
+        ))
+
+        if abs(targetRate - currentRate) > 0.015 {
+            currentRate = targetRate
+            if player.timeControlStatus == .playing || player.rate > 0 {
+                player.rate = targetRate
+            }
+        }
+
+        // Instant zero-stall stutter loop (possible because ProRes is 100% intra-frame)
+        if let div = stutterDivision, div > 0 {
+            if stutterAnchorTime == nil {
+                stutterAnchorTime = player.currentTime()
+            }
+            let step = Int(floor(beat.beatPosition / div))
+            if step != lastStutterStep, let anchor = stutterAnchorTime {
+                lastStutterStep = step
+                player.seek(to: anchor, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+        } else {
+            stutterAnchorTime = nil
+            lastStutterStep = -1
+        }
+    }
+
+    /// Samples the newest `IOSurface`-backed `CVPixelBuffer` for the current vsync host time.
+    /// Never blocks; returns the last valid frame if no new video frame arrived on this vsync.
+    public func copyLatestPixelBuffer(forHostTime hostTime: CFTimeInterval) -> CVPixelBuffer? {
+        if let output = videoOutput {
+            let itemTime = output.itemTime(forHostTime: hostTime)
+            if itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime),
+               let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
+                lastValidPixelBuffer = buffer
+                pixelBufferLock.withLock { $0 = buffer }
+                return buffer
+            }
+        }
+        return pixelBufferLock.withLock { $0 } ?? lastValidPixelBuffer
+    }
+}

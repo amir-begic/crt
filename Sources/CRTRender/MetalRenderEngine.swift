@@ -1,0 +1,501 @@
+import AppKit
+import CoreVideo
+import CRTCore
+import CRTMedia
+import Foundation
+import Metal
+import QuartzCore
+import os
+
+/// Byte-for-byte mirror of `FrameUniforms` in `CRTShaders.metal`.
+public struct MetalFrameUniforms {
+    public var time: Float = 0
+    public var bpm: Float = 128
+    public var beatPosition: Float = 0
+    public var beatPhase: Float = 0
+
+    public var barPhase: Float = 0
+    public var subBass: Float = 0
+    public var kick: Float = 0
+    public var lowMid: Float = 0
+
+    public var mid: Float = 0
+    public var high: Float = 0
+    public var air: Float = 0
+    public var rms: Float = 0
+
+    public var kickOnset: Float = 0
+    public var snareOnset: Float = 0
+    public var hiHatOnset: Float = 0
+    public var energy: Float = 0
+
+    public var buildupTension: Float = 0
+    public var dropImpulse: Float = 0
+    public var crossfader: Float = 0
+    public var morphMode: Int32 = 0
+
+    public var overlayOpacity: Float = 0
+    public var overlayBlendMode: Int32 = 0
+    public var proceduralKind: Int32 = 1
+    public var proceduralOpacity: Float = 0.45
+
+    public var proceduralBlendMode: Int32 = 1
+    public var feedbackDecay: Float = 0.18
+    public var feedbackZoom: Float = 0.008
+    public var feedbackRotation: Float = 0.004
+
+    public var crtIntensity: Float = 0.55
+    public var scanlineDensity: Float = 240.0
+    public var curvature: Float = 0.14
+    public var bloomAmount: Float = 0.35
+
+    public var glitchAmount: Float = 0
+    public var liquidWarp: Float = 0.08
+    public var chromaticAberration: Float = 0.004
+    public var kaleidoscopeSlices: Float = 0
+
+    public var strobeIntensity: Float = 0
+    public var invertAmount: Float = 0
+    public var zoomPunch: Float = 0
+    public var masterDimmer: Float = 1.0
+
+    public var macroX: Float = 0.5
+    public var macroY: Float = 0.5
+    public var resolutionX: Float = 1920
+    public var resolutionY: Float = 1080
+
+    public var hasDeckA: Int32 = 0
+    public var hasDeckB: Int32 = 0
+    public var hasOverlay: Int32 = 0
+    public var _pad0: Int32 = 0
+
+    public init() {}
+}
+
+/// Real-time GPU telemetry exposed to the MacBook Control Deck.
+public struct RenderTelemetry: Sendable {
+    public var fps: Double = 60.0
+    public var gpuFrameTimeMs: Double = 0.0
+    public var renderWidth: Int = 1920
+    public var renderHeight: Int = 1080
+}
+
+/// Low-latency Metal-backed `NSView` driving either the external HDMI fullscreen projector
+/// or the MacBook Control Deck live preview pane.
+public final class MetalSurfaceView: NSView {
+    public let metalLayer = CAMetalLayer()
+
+    public init(device: MTLDevice, lowLatencyDoubleBuffer: Bool = true) {
+        super.init(frame: .zero)
+        self.wantsLayer = true
+        metalLayer.device = device
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = true
+        metalLayer.presentsWithTransaction = false
+        metalLayer.displaySyncEnabled = true
+        metalLayer.maximumDrawableCount = lowLatencyDoubleBuffer ? 2 : 3
+        self.layer = metalLayer
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    public override func layout() {
+        super.layout()
+        updateDrawableSize()
+    }
+
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateDrawableSize()
+    }
+
+    public func updateDrawableSize() {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        metalLayer.contentsScale = scale
+        let w = max(1, Int(bounds.width * scale))
+        let h = max(1, Int(bounds.height * scale))
+        if Int(metalLayer.drawableSize.width) != w || Int(metalLayer.drawableSize.height) != h {
+            metalLayer.drawableSize = CGSize(width: w, height: h)
+        }
+    }
+}
+
+/// 16-bit linear HDR (`rgba16Float`) Metal 3 Render Graph for Apple Silicon M4.
+///
+/// Renders the full dual-deck + overlay + procedural + feedback + CRT master pipeline ONCE
+/// per vsync inside a single `MTLCommandBuffer`, then zero-copy blits to both the external
+/// HDMI fullscreen output layer and the MacBook preview pane.
+public final class MetalRenderEngine: @unchecked Sendable {
+    public let device: MTLDevice
+    private let commandQueue: MTLCommandQueue
+    private var textureCache: CVMetalTextureCache?
+
+    // Compiled render pipelines
+    private let compositePipeline: MTLRenderPipelineState
+    private let feedbackPipeline: MTLRenderPipelineState
+    private let masterFXPipeline: MTLRenderPipelineState
+    private let blitPipeline: MTLRenderPipelineState
+
+    // 16-bit Linear HDR offscreen render targets
+    private var renderWidth: Int = 1920
+    private var renderHeight: Int = 1080
+    private var compositeTexture: MTLTexture!
+    private var feedbackTextures: [MTLTexture] = []
+    private var feedbackPingIndex: Int = 0
+    private var masterOutputTexture: MTLTexture!
+
+    // 1x1 black placeholder texture + 1D audio textures
+    private let blackPlaceholderTexture: MTLTexture
+    private let waveformTexture: MTLTexture
+    private let spectrumTexture: MTLTexture
+
+    // Presentable target layers (HDMI fullscreen + MacBook UI preview)
+    private let layerLock = OSAllocatedUnfairLock<(hdmi: CAMetalLayer?, preview: CAMetalLayer?)>(initialState: (nil, nil))
+    public let telemetryBuffer = TripleBuffer<RenderTelemetry>(initialValue: RenderTelemetry())
+
+    private var lastFrameTimestamp: CFTimeInterval = 0
+    private var smoothedFPS: Double = 60.0
+    private var startTime: CFTimeInterval = ProcessInfo.processInfo.systemUptime
+
+    public init() throws {
+        guard let gpu = MTLCreateSystemDefaultDevice(),
+              let queue = gpu.makeCommandQueue() else {
+            throw NSError(domain: "CRTRender", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Failed to initialize Apple Metal 3 GPU device"
+            ])
+        }
+        self.device = gpu
+        self.commandQueue = queue
+
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, gpu, nil, &cache)
+        self.textureCache = cache
+
+        let library = try Self.loadShaderLibrary(device: gpu)
+
+        self.compositePipeline = try Self.makePipeline(
+            device: gpu, library: library, fragment: "composite_decks_fragment", pixelFormat: .rgba16Float
+        )
+        self.feedbackPipeline = try Self.makePipeline(
+            device: gpu, library: library, fragment: "feedback_fragment", pixelFormat: .rgba16Float
+        )
+        self.masterFXPipeline = try Self.makePipeline(
+            device: gpu, library: library, fragment: "master_fx_fragment", pixelFormat: .bgra8Unorm
+        )
+        self.blitPipeline = try Self.makePipeline(
+            device: gpu, library: library, fragment: "blit_output_fragment", pixelFormat: .bgra8Unorm
+        )
+
+        // 1x1 black fallback texture
+        let blackDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm_srgb, width: 1, height: 1, mipmapped: false
+        )
+        blackDesc.usage = [.shaderRead]
+        self.blackPlaceholderTexture = gpu.makeTexture(descriptor: blackDesc)!
+        var zeroPixel: UInt32 = 0
+        self.blackPlaceholderTexture.replace(
+            region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &zeroPixel, bytesPerRow: 4
+        )
+
+        // 1D Audio Waveform & FFT Spectrum textures
+        let wfDesc = MTLTextureDescriptor()
+        wfDesc.textureType = .type1D
+        wfDesc.pixelFormat = .r32Float
+        wfDesc.width = AudioTexturePayload.waveformCount
+        wfDesc.usage = [.shaderRead]
+        self.waveformTexture = gpu.makeTexture(descriptor: wfDesc)!
+
+        let spDesc = MTLTextureDescriptor()
+        spDesc.textureType = .type1D
+        spDesc.pixelFormat = .r32Float
+        spDesc.width = AudioTexturePayload.spectrumCount
+        spDesc.usage = [.shaderRead]
+        self.spectrumTexture = gpu.makeTexture(descriptor: spDesc)!
+
+        allocateRenderTargets(width: renderWidth, height: renderHeight)
+    }
+
+    public func attachHDMIOutputLayer(_ layer: CAMetalLayer?) {
+        layerLock.withLock { $0.hdmi = layer }
+    }
+
+    public func attachPreviewLayer(_ layer: CAMetalLayer?) {
+        layerLock.withLock { $0.preview = layer }
+    }
+
+    public func setRenderResolution(width: Int, height: Int) {
+        let clampedW = min(max(width, 640), 3840)
+        let clampedH = min(max(height, 360), 2160)
+        guard clampedW != renderWidth || clampedH != renderHeight else { return }
+        allocateRenderTargets(width: clampedW, height: clampedH)
+    }
+
+    /// Executes one full frame of the 16-bit HDR render graph inside a single `MTLCommandBuffer`.
+    public func renderFrame(
+        hostTime: CFTimeInterval,
+        params: MasterShaderParams,
+        audio: AudioAnalysisSnapshot,
+        audioTextures: AudioTexturePayload,
+        beat: BeatSnapshot,
+        deckABuffer: CVPixelBuffer?,
+        deckBBuffer: CVPixelBuffer?,
+        overlayBuffer: CVPixelBuffer?
+    ) {
+        let frameStart = ProcessInfo.processInfo.systemUptime
+        if lastFrameTimestamp > 0 {
+            let dt = max(0.001, frameStart - lastFrameTimestamp)
+            smoothedFPS = smoothedFPS * 0.9 + (1.0 / dt) * 0.1
+        }
+        lastFrameTimestamp = frameStart
+
+        // 1. Upload latest 1D audio waveform & FFT textures (tiny: 3 KB total)
+        audioTextures.waveform.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress {
+                waveformTexture.replace(
+                    region: MTLRegionMake1D(0, min(ptr.count, AudioTexturePayload.waveformCount)),
+                    mipmapLevel: 0,
+                    withBytes: base,
+                    bytesPerRow: 0
+                )
+            }
+        }
+        audioTextures.spectrum.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress {
+                spectrumTexture.replace(
+                    region: MTLRegionMake1D(0, min(ptr.count, AudioTexturePayload.spectrumCount)),
+                    mipmapLevel: 0,
+                    withBytes: base,
+                    bytesPerRow: 0
+                )
+            }
+        }
+
+        // 2. Wrap IOSurface video frames zero-copy into Metal textures
+        let cvTexA = deckABuffer.flatMap { makeZeroCopyTexture(from: $0) }
+        let cvTexB = deckBBuffer.flatMap { makeZeroCopyTexture(from: $0) }
+        let cvTexOv = overlayBuffer.flatMap { makeZeroCopyTexture(from: $0) }
+
+        let texA = cvTexA.flatMap { CVMetalTextureGetTexture($0) }
+        let texB = cvTexB.flatMap { CVMetalTextureGetTexture($0) }
+        let texOv = cvTexOv.flatMap { CVMetalTextureGetTexture($0) }
+
+        // 3. Populate per-frame GPU uniform struct
+        var uniforms = MetalFrameUniforms()
+        uniforms.time = Float(frameStart - startTime)
+        uniforms.bpm = Float(beat.bpm)
+        uniforms.beatPosition = Float(beat.beatPosition)
+        uniforms.beatPhase = Float(beat.beatPhase)
+        uniforms.barPhase = Float(beat.barPhase)
+        uniforms.subBass = audio.subBass
+        uniforms.kick = audio.kick
+        uniforms.lowMid = audio.lowMid
+        uniforms.mid = audio.mid
+        uniforms.high = audio.high
+        uniforms.air = audio.air
+        uniforms.rms = audio.rms
+        uniforms.kickOnset = audio.kickOnset
+        uniforms.snareOnset = audio.snareOnset
+        uniforms.hiHatOnset = audio.hiHatOnset
+        uniforms.energy = audio.energy
+        uniforms.buildupTension = audio.buildupTension
+        uniforms.dropImpulse = audio.dropImpulse
+        uniforms.crossfader = params.crossfader
+        uniforms.morphMode = params.morphMode.rawValue
+        uniforms.overlayOpacity = params.overlayOpacity
+        uniforms.overlayBlendMode = params.overlayBlendMode.rawValue
+        uniforms.proceduralKind = params.proceduralKind.rawValue
+        uniforms.proceduralOpacity = params.proceduralOpacity
+        uniforms.proceduralBlendMode = params.proceduralBlendMode.rawValue
+        uniforms.feedbackDecay = params.feedbackDecay
+        uniforms.feedbackZoom = params.feedbackZoom
+        uniforms.feedbackRotation = params.feedbackRotation
+        uniforms.crtIntensity = params.crtIntensity
+        uniforms.scanlineDensity = params.scanlineDensity
+        uniforms.curvature = params.curvature
+        uniforms.bloomAmount = params.bloomAmount
+        uniforms.glitchAmount = params.glitchAmount
+        uniforms.liquidWarp = params.liquidWarp
+        uniforms.chromaticAberration = params.chromaticAberration
+        uniforms.kaleidoscopeSlices = params.kaleidoscopeSlices
+        uniforms.strobeIntensity = params.strobeIntensity
+        uniforms.invertAmount = params.invertAmount
+        uniforms.zoomPunch = params.zoomPunch
+        uniforms.masterDimmer = params.masterDimmer
+        uniforms.macroX = params.macroX
+        uniforms.macroY = params.macroY
+        uniforms.resolutionX = Float(renderWidth)
+        uniforms.resolutionY = Float(renderHeight)
+        uniforms.hasDeckA = texA != nil ? 1 : 0
+        uniforms.hasDeckB = texB != nil ? 1 : 0
+        uniforms.hasOverlay = texOv != nil ? 1 : 0
+
+        guard let cmdBuffer = commandQueue.makeCommandBuffer() else { return }
+
+        let prevFeedback = feedbackTextures[feedbackPingIndex]
+        let nextFeedback = feedbackTextures[1 - feedbackPingIndex]
+
+        // Pass 1: Dual-Deck Morph + Overlays + Procedural Audio -> compositeTexture (rgba16Float)
+        if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: compositeTexture) {
+            enc.setRenderPipelineState(compositePipeline)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalFrameUniforms>.stride, index: 0)
+            enc.setFragmentTexture(texA ?? blackPlaceholderTexture, index: 0)
+            enc.setFragmentTexture(texB ?? blackPlaceholderTexture, index: 1)
+            enc.setFragmentTexture(texOv ?? blackPlaceholderTexture, index: 2)
+            enc.setFragmentTexture(waveformTexture, index: 3)
+            enc.setFragmentTexture(spectrumTexture, index: 4)
+            enc.setFragmentTexture(prevFeedback, index: 5)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+
+        // Pass 2: Ping-Pong Feedback Trails -> nextFeedback (rgba16Float)
+        if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: nextFeedback) {
+            enc.setRenderPipelineState(feedbackPipeline)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalFrameUniforms>.stride, index: 0)
+            enc.setFragmentTexture(compositeTexture, index: 0)
+            enc.setFragmentTexture(prevFeedback, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+        feedbackPingIndex = 1 - feedbackPingIndex
+
+        // Pass 3: Master FX Stack (CRT, VHS Glitch, Liquid Warp, Kaleidoscope, ACES) -> masterOutputTexture
+        if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: masterOutputTexture) {
+            enc.setRenderPipelineState(masterFXPipeline)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalFrameUniforms>.stride, index: 0)
+            enc.setFragmentTexture(nextFeedback, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+
+        // Pass 4: Zero-Copy Blit to External HDMI Fullscreen & MacBook Control Preview
+        let targets = layerLock.withLock { $0 }
+
+        if let hdmiLayer = targets.hdmi, let drawable = hdmiLayer.nextDrawable() {
+            if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: drawable.texture) {
+                enc.setRenderPipelineState(blitPipeline)
+                enc.setFragmentTexture(masterOutputTexture, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
+            cmdBuffer.present(drawable)
+        }
+
+        if let previewLayer = targets.preview, let drawable = previewLayer.nextDrawable() {
+            if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: drawable.texture) {
+                enc.setRenderPipelineState(blitPipeline)
+                enc.setFragmentTexture(masterOutputTexture, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
+            cmdBuffer.present(drawable)
+        }
+
+        // Keep CVMetalTexture wrappers alive until GPU completes command buffer
+        let retainedCV = [cvTexA, cvTexB, cvTexOv]
+        let fpsSnapshot = smoothedFPS
+        let w = renderWidth
+        let h = renderHeight
+
+        cmdBuffer.addCompletedHandler { [weak self] cb in
+            _ = retainedCV
+            let gpuMs = max(0, (cb.gpuEndTime - cb.gpuStartTime) * 1000.0)
+            self?.telemetryBuffer.publish(RenderTelemetry(
+                fps: fpsSnapshot,
+                gpuFrameTimeMs: gpuMs,
+                renderWidth: w,
+                renderHeight: h
+            ))
+        }
+        cmdBuffer.commit()
+
+        if let cache = textureCache {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
+    }
+
+    // MARK: - Private Metal Helpers
+
+    private func allocateRenderTargets(width: Int, height: Int) {
+        self.renderWidth = width
+        self.renderHeight = height
+
+        let hdrDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false
+        )
+        hdrDesc.storageMode = .private
+        hdrDesc.usage = [.renderTarget, .shaderRead]
+
+        self.compositeTexture = device.makeTexture(descriptor: hdrDesc)!
+        self.feedbackTextures = [
+            device.makeTexture(descriptor: hdrDesc)!,
+            device.makeTexture(descriptor: hdrDesc)!
+        ]
+
+        let outDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+        )
+        outDesc.storageMode = .private
+        outDesc.usage = [.renderTarget, .shaderRead]
+        self.masterOutputTexture = device.makeTexture(descriptor: outDesc)!
+    }
+
+    private func makeZeroCopyTexture(from pixelBuffer: CVPixelBuffer) -> CVMetalTexture? {
+        guard let cache = textureCache else { return nil }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        var cvTex: CVMetalTexture?
+        let status = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            cache,
+            pixelBuffer,
+            nil,
+            .bgra8Unorm_srgb,
+            width,
+            height,
+            0,
+            &cvTex
+        )
+        return status == kCVReturnSuccess ? cvTex : nil
+    }
+
+    private func makeFullscreenEncoder(cmdBuffer: MTLCommandBuffer, target: MTLTexture) -> MTLRenderCommandEncoder? {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        return cmdBuffer.makeRenderCommandEncoder(descriptor: pass)
+    }
+
+    private static func makePipeline(
+        device: MTLDevice,
+        library: MTLLibrary,
+        fragment: String,
+        pixelFormat: MTLPixelFormat
+    ) throws -> MTLRenderPipelineState {
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = library.makeFunction(name: "fullscreen_vertex")
+        desc.fragmentFunction = library.makeFunction(name: fragment)
+        desc.colorAttachments[0].pixelFormat = pixelFormat
+        return try device.makeRenderPipelineState(descriptor: desc)
+    }
+
+    /// Loads compiled Metal library from Bundle.module, falling back to compiling
+    /// `Shaders/CRTShaders.metal` at runtime (ensuring `swift run` and Xcode both work seamlessly).
+    private static func loadShaderLibrary(device: MTLDevice) throws -> MTLLibrary {
+        if let defaultLib = try? device.makeDefaultLibrary(bundle: Bundle.module) {
+            return defaultLib
+        }
+        guard let shaderURL = Bundle.module.url(forResource: "CRTShaders", withExtension: "metal", subdirectory: "Shaders")
+            ?? Bundle.module.url(forResource: "CRTShaders", withExtension: "metal") else {
+            throw NSError(domain: "CRTRender", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Could not locate CRTShaders.metal in CRTRender bundle"
+            ])
+        }
+        let source = try String(contentsOf: shaderURL, encoding: .utf8)
+        let options = MTLCompileOptions()
+        options.fastMathEnabled = true
+        return try device.makeLibrary(source: source, options: options)
+    }
+}

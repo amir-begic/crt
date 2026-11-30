@@ -1,0 +1,604 @@
+import AppKit
+import Combine
+import CoreVideo
+import CRTAudio
+import CRTClock
+import CRTCore
+import CRTMedia
+import CRTMIDI
+import CRTRender
+import Foundation
+import UniformTypeIdentifiers
+import os
+
+/// Master live-performance coordinator binding Audio DSP, Beat Clock, Hardware ProRes Decks,
+/// EP-133 K.O. II CoreMIDI, 16-bit HDR Metal 3 Rendering, and Dual-Window HDMI output.
+@MainActor
+public final class PerformanceEngineController: ObservableObject {
+    // Subsystems
+    public let audioEngine = CoreAudioCaptureEngine()
+    public let clockManager = ClockManager()
+    public let cacheManager = ProResCacheManager()
+    public let frameZeroCache = BankFrameZeroCache()
+    public let midiEngine = KO2MIDIEngine()
+    public let renderEngine: MetalRenderEngine
+
+    // Dual video decks + dedicated alpha overlay deck
+    public let deckA = VideoDeckPlayer(name: "Deck A")
+    public let deckB = VideoDeckPlayer(name: "Deck B")
+    public let overlayDeck = VideoDeckPlayer(name: "Overlay")
+
+    // Published live UI state (updated at ~30 Hz for smooth zero-jank SwiftUI meters)
+    @Published public var preset: ShowPreset = ShowPreset()
+    @Published public var activeGroup: KO2Group = .a
+    @Published public var activeClipPad: Int? = nil
+    @Published public var activeOverlayPad: Int? = nil
+    @Published public var queuedClipPad: Int? = nil
+    @Published public var activePunchIns: [PunchInFXKind: Float] = [:]
+
+    @Published public var audioSnapshot: AudioAnalysisSnapshot = .zero
+    @Published public var beatSnapshot: BeatSnapshot = .initial
+    @Published public var telemetry: RenderTelemetry = RenderTelemetry()
+
+    @Published public var audioSourceKind: AudioInputSourceKind = .rekordboxProcessTap
+    @Published public var clockSourceKind: ClockSourceKind = .abletonLink
+    @Published public var connectedMIDIDevices: [String] = []
+    @Published public var recentMIDILog: [RawMIDIEvent] = []
+    @Published public var midiLearnTargetLabel: String? = nil
+
+    @Published public var availableScreens: [NSScreen] = NSScreen.screens
+    @Published public var selectedOutputScreenIndex: Int? = nil
+    @Published public var isLiveLocked: Bool = false
+    @Published public var importStatusMessage: String? = nil
+
+    // Thread-safe render state bridge consumed on the CVDisplayLink render thread
+    private struct RenderBridgeState {
+        var preset: ShowPreset = ShowPreset()
+        var activeDeckIsB: Bool = false
+        var crossfadeTarget: Float = 0.0
+        var crossfadeCurrent: Float = 0.0
+        var autoTransitionBeats: Double = 1.0
+        var activePunchIns: [PunchInFXKind: Float] = [:]
+        var activeClipPad: Int? = nil
+        var activeOverlayPad: Int? = nil
+        var speedMultiplier: Double = 1.0
+    }
+
+    private final class RenderScratchBox: @unchecked Sendable {
+        var midiEvents: [RawMIDIEvent] = []
+    }
+
+    private let bridgeLock = OSAllocatedUnfairLock(initialState: RenderBridgeState())
+    private let renderScratch = RenderScratchBox()
+
+    // External HDMI Fullscreen Window & DisplayLink
+    private var hdmiWindow: NSWindow?
+    private var hdmiMetalView: MetalSurfaceView?
+    private var displayLink: CVDisplayLink?
+    private var uiPollTimer: Timer?
+    private var liveActivityToken: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
+
+    public init() {
+        do {
+            self.renderEngine = try MetalRenderEngine()
+        } catch {
+            fatalError("CRT requires an Apple Metal 3 GPU: \(error)")
+        }
+        setupScreenHotPlugObserver()
+    }
+
+    public func startEngine() {
+        syncPresetToBridge()
+        audioEngine.start(source: audioSourceKind)
+        clockManager.start(kind: clockSourceKind)
+        midiEngine.start()
+        startDisplayLink(displayID: CGMainDisplayID())
+
+        // Refresh SwiftUI meters & MIDI monitor at 30 Hz without touching the 60/120 Hz Metal thread
+        uiPollTimer?.invalidate()
+        uiPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshUISnapshot()
+            }
+        }
+    }
+
+    public func stopEngine() {
+        uiPollTimer?.invalidate()
+        uiPollTimer = nil
+        stopDisplayLink()
+        closeHDMIOutput()
+        setLiveLocked(false)
+        audioEngine.stop()
+        clockManager.stop()
+        midiEngine.stop()
+        deckA.stop()
+        deckB.stop()
+        overlayDeck.stop()
+    }
+
+    // MARK: - LIVE LOCK Mode (Gig Safety)
+
+    public func setLiveLocked(_ locked: Bool) {
+        isLiveLocked = locked
+        cacheManager.isLiveLocked = locked
+        if locked {
+            if liveActivityToken == nil {
+                liveActivityToken = ProcessInfo.processInfo.beginActivity(
+                    options: [
+                        .userInitiated,
+                        .latencyCritical,
+                        .idleDisplaySleepDisabled,
+                        .idleSystemSleepDisabled
+                    ],
+                    reason: "CRT Live DJ Visual Performance"
+                )
+            }
+        } else if let token = liveActivityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            liveActivityToken = nil
+        }
+    }
+
+    // MARK: - Audio & Clock Controls
+
+    public func switchAudioSource(_ source: AudioInputSourceKind) {
+        audioSourceKind = source
+        audioEngine.start(source: source)
+    }
+
+    public func switchClockSource(_ source: ClockSourceKind) {
+        clockSourceKind = source
+        clockManager.switchSource(to: source)
+    }
+
+    public func syncPresetToBridge() {
+        let copy = preset
+        bridgeLock.withLock { $0.preset = copy }
+    }
+
+    // MARK: - External HDMI Fullscreen Output & Hot-Plug Recovery
+
+    public func openHDMIOutput(onScreenIndex index: Int?) {
+        selectedOutputScreenIndex = index
+        closeHDMIOutput()
+
+        guard let idx = index, idx >= 0, idx < NSScreen.screens.count else {
+            startDisplayLink(displayID: CGMainDisplayID())
+            return
+        }
+
+        let targetScreen = NSScreen.screens[idx]
+        let frame = targetScreen.frame
+
+        let window = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false,
+            screen: targetScreen
+        )
+        window.level = .screenSaver
+        window.backgroundColor = .black
+        window.isOpaque = true
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.setFrame(frame, display: true)
+
+        let surface = MetalSurfaceView(device: renderEngine.device, lowLatencyDoubleBuffer: true)
+        surface.frame = NSRect(origin: .zero, size: frame.size)
+        surface.autoresizingMask = [.width, .height]
+        window.contentView = surface
+        window.orderFrontRegardless()
+        surface.updateDrawableSize()
+
+        self.hdmiWindow = window
+        self.hdmiMetalView = surface
+        renderEngine.attachHDMIOutputLayer(surface.metalLayer)
+
+        // Lock CVDisplayLink directly to the external HDMI display refresh rate
+        let displayID = Self.displayID(for: targetScreen) ?? CGMainDisplayID()
+        let pixelW = Int(frame.width * targetScreen.backingScaleFactor)
+        let pixelH = Int(frame.height * targetScreen.backingScaleFactor)
+        renderEngine.setRenderResolution(width: min(pixelW, 1920), height: min(pixelH, 1080))
+        startDisplayLink(displayID: displayID)
+    }
+
+    public func closeHDMIOutput() {
+        renderEngine.attachHDMIOutputLayer(nil)
+        hdmiWindow?.orderOut(nil)
+        hdmiWindow = nil
+        hdmiMetalView = nil
+    }
+
+    private func setupScreenHotPlugObserver() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.availableScreens = NSScreen.screens
+                // Auto-reattach HDMI fullscreen cleanly if cable bumped or replugged mid-set
+                if let idx = self.selectedOutputScreenIndex {
+                    if idx < self.availableScreens.count {
+                        self.openHDMIOutput(onScreenIndex: idx)
+                    } else if self.availableScreens.count > 1 {
+                        self.openHDMIOutput(onScreenIndex: 1)
+                    } else {
+                        self.closeHDMIOutput()
+                    }
+                }
+            }
+        }
+    }
+
+    private static func displayID(for screen: NSScreen) -> CGDirectDisplayID? {
+        screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+    }
+
+    // MARK: - Media Import (Auto ProRes Transcode) & Pad Triggering
+
+    public func importVideo(forGroup group: KO2Group, padIndex: Int) {
+        guard !isLiveLocked else {
+            importStatusMessage = "Disable LIVE LOCK before importing clips"
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.title = group == .b ? "Import Alpha Overlay (ProRes 4444)" : "Import Video Clip (ProRes 422 LT)"
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let preserveAlpha = (group == .b)
+        importStatusMessage = "Optimizing \(url.lastPathComponent) via Apple M4 ProRes engine..."
+
+        Task {
+            do {
+                let slot = try await cacheManager.ingestClip(
+                    from: url,
+                    padIndex: padIndex,
+                    preserveAlpha: preserveAlpha,
+                    nativeBPM: beatSnapshot.bpm
+                )
+                if group == .a {
+                    preset.clipSlots.removeAll { $0.padIndex == padIndex }
+                    preset.clipSlots.append(slot)
+                } else if group == .b {
+                    preset.overlaySlots.removeAll { $0.padIndex == padIndex }
+                    preset.overlaySlots.append(slot)
+                }
+                frameZeroCache.prewarm(slots: [slot])
+                syncPresetToBridge()
+                importStatusMessage = "Ready: \(slot.displayName) (ProRes Cached)"
+            } catch {
+                importStatusMessage = "Import error: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func triggerClipPad(_ padIndex: Int) {
+        let grid = preset.quantizeGrid
+        if let immediatePad = clockManager.scheduleClipTrigger(padIndex: padIndex, grid: grid) {
+            executeClipSwitch(toPadIndex: immediatePad)
+        } else {
+            queuedClipPad = padIndex
+        }
+    }
+
+    public func toggleOverlayPad(_ padIndex: Int) {
+        if activeOverlayPad == padIndex {
+            activeOverlayPad = nil
+            overlayDeck.stop()
+            preset.shaderParams.overlayOpacity = 0.0
+            bridgeLock.withLock {
+                $0.activeOverlayPad = nil
+                $0.preset.shaderParams.overlayOpacity = 0.0
+            }
+        } else if let slot = preset.overlaySlots.first(where: { $0.padIndex == padIndex }) {
+            activeOverlayPad = padIndex
+            overlayDeck.load(slot: slot, frameZeroFallback: frameZeroCache.frameZero(for: slot.id))
+            let op = max(preset.shaderParams.overlayOpacity, 0.85)
+            preset.shaderParams.overlayOpacity = op
+            bridgeLock.withLock {
+                $0.activeOverlayPad = padIndex
+                $0.preset.shaderParams.overlayOpacity = op
+            }
+        }
+    }
+
+    public func setPunchInFX(_ fx: PunchInFXKind, active: Bool, velocity: Float = 1.0) {
+        bridgeLock.withLock { state in
+            if active {
+                state.activePunchIns[fx] = max(0.15, velocity)
+            } else {
+                state.activePunchIns.removeValue(forKey: fx)
+            }
+        }
+    }
+
+    public func recallScene(_ padIndex: Int) {
+        guard let scene = preset.scenes.first(where: { $0.padIndex == padIndex }) else { return }
+        preset.shaderParams = scene.shaderParams
+        syncPresetToBridge()
+        if let clip = scene.clipPadIndex { triggerClipPad(clip) }
+        if let ov = scene.overlayPadIndex { toggleOverlayPad(ov) }
+    }
+
+    public func captureCurrentScene(toPad padIndex: Int) {
+        let snap = SceneSnapshot(
+            padIndex: padIndex,
+            name: "Scene \(padIndex + 1)",
+            clipPadIndex: activeClipPad,
+            overlayPadIndex: activeOverlayPad,
+            shaderParams: preset.shaderParams
+        )
+        preset.scenes.removeAll { $0.padIndex == padIndex }
+        preset.scenes.append(snap)
+        syncPresetToBridge()
+    }
+
+    // MARK: - MIDI Learn & Presets
+
+    public func armMIDILearn(for action: MIDIControlAction, mode: PadTriggerMode = .latch, label: String) {
+        midiLearnTargetLabel = label
+        midiEngine.beginMIDILearn(for: action, mode: mode) { [weak self] newMapping in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.preset.midiMappings.removeAll { $0.action == newMapping.action }
+                self.preset.midiMappings.append(newMapping)
+                self.syncPresetToBridge()
+                self.midiLearnTargetLabel = nil
+            }
+        }
+    }
+
+    public func cancelMIDILearn() {
+        midiEngine.cancelMIDILearn()
+        midiLearnTargetLabel = nil
+    }
+
+    public func savePresetPanel() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(preset.name).\(ShowPreset.fileExtension)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            preset.updatedAt = Date()
+            try preset.save(to: url)
+            importStatusMessage = "Saved set: \(url.lastPathComponent)"
+        } catch {
+            importStatusMessage = "Save failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func loadPresetPanel() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let loaded = try ShowPreset.load(from: url)
+            self.preset = loaded
+            frameZeroCache.prewarm(slots: loaded.clipSlots + loaded.overlaySlots)
+            syncPresetToBridge()
+            importStatusMessage = "Loaded set: \(loaded.name)"
+        } catch {
+            importStatusMessage = "Load failed: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Real-Time DisplayLink Render Loop (Off Main Thread)
+
+    private func startDisplayLink(displayID: CGDirectDisplayID) {
+        stopDisplayLink()
+        var link: CVDisplayLink?
+        guard CVDisplayLinkCreateWithCGDisplay(displayID, &link) == kCVReturnSuccess,
+              let validLink = link else {
+            return
+        }
+
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        CVDisplayLinkSetOutputCallback(validLink, { _, _, inOutputTime, _, _, userInfo -> CVReturn in
+            guard let ptr = userInfo else { return kCVReturnSuccess }
+            let controller = Unmanaged<PerformanceEngineController>.fromOpaque(ptr).takeUnretainedValue()
+            let hostTime = Double(inOutputTime.pointee.hostTime) / 1_000_000_000.0
+            controller.renderTick(hostTime: hostTime)
+            return kCVReturnSuccess
+        }, selfPtr)
+
+        CVDisplayLinkStart(validLink)
+        self.displayLink = validLink
+    }
+
+    private func stopDisplayLink() {
+        if let link = displayLink {
+            CVDisplayLinkStop(link)
+            displayLink = nil
+        }
+    }
+
+    /// Executes once per external-display vsync on the CVDisplayLink high-priority thread.
+    nonisolated private func renderTick(hostTime: CFTimeInterval) {
+        // 1. Drain CoreMIDI events (< 1 ms latency)
+        midiEngine.eventQueue.drain(into: &renderScratch.midiEvents)
+        for event in renderScratch.midiEvents {
+            processMIDIEventOnRenderThread(event)
+        }
+
+        // 2. Advance master beat clock & check quantized triggers
+        let beat = clockManager.tick(hostTime: ProcessInfo.processInfo.systemUptime)
+        if let duePad = clockManager.consumeDueClipTrigger(currentBeat: beat.beatPosition) {
+            executeClipSwitch(toPadIndex: duePad)
+        }
+
+        // 3. Read lock-free audio DSP snapshot & raw waveform/spectrum textures
+        let audio = audioEngine.analysisBuffer.read()
+        let audioTex = audioEngine.textureBuffer.read()
+
+        // 4. Advance smooth Deck A <-> Deck B morph crossfade & evaluate final GPU params
+        let (finalParams, stutterDiv, speedMult) = bridgeLock.withLock { state -> (MasterShaderParams, Double?, Double) in
+            let step: Float = 0.08 // ~12 frames smooth transition at 60 Hz
+            if abs(state.crossfadeTarget - state.crossfadeCurrent) > 0.002 {
+                state.crossfadeCurrent += (state.crossfadeTarget - state.crossfadeCurrent) * step
+            } else {
+                state.crossfadeCurrent = state.crossfadeTarget
+            }
+
+            var baseParams = state.preset.shaderParams
+            baseParams.crossfader = state.crossfadeCurrent
+
+            let evaluated = baseParams.evaluated(
+                audio: audio,
+                beat: beat,
+                routes: state.preset.modulationRoutes,
+                activePunchIns: state.activePunchIns
+            )
+
+            let stutter: Double?
+            if state.activePunchIns[.beatStutterSixteenth] != nil {
+                stutter = 0.25
+            } else if state.activePunchIns[.beatStutterEighth] != nil {
+                stutter = 0.5
+            } else {
+                stutter = nil
+            }
+            return (evaluated, stutter, state.speedMultiplier)
+        }
+
+        // 5. Sync active ProRes decks to live BPM & sample latest zero-copy IOSurface frames
+        deckA.syncToClock(beat: beat, speedMultiplier: speedMult, stutterDivision: stutterDiv)
+        deckB.syncToClock(beat: beat, speedMultiplier: speedMult, stutterDivision: stutterDiv)
+        overlayDeck.syncToClock(beat: beat, speedMultiplier: speedMult, stutterDivision: nil)
+
+        let mediaTime = CACurrentMediaTime()
+        let bufA = deckA.copyLatestPixelBuffer(forHostTime: mediaTime)
+        let bufB = deckB.copyLatestPixelBuffer(forHostTime: mediaTime)
+        let bufOv = overlayDeck.copyLatestPixelBuffer(forHostTime: mediaTime)
+
+        // 6. Encode single 16-bit HDR Metal command buffer -> HDMI + Preview
+        renderEngine.renderFrame(
+            hostTime: hostTime,
+            params: finalParams,
+            audio: audio,
+            audioTextures: audioTex,
+            beat: beat,
+            deckABuffer: bufA,
+            deckBBuffer: bufB,
+            overlayBuffer: bufOv
+        )
+    }
+
+    nonisolated private func executeClipSwitch(toPadIndex padIndex: Int) {
+        let slotAndTargetDeck: (MediaSlot?, Bool) = bridgeLock.withLock { state in
+            let slot = state.preset.clipSlots.first(where: { $0.padIndex == padIndex })
+            state.activeDeckIsB.toggle()
+            state.crossfadeTarget = state.activeDeckIsB ? 1.0 : 0.0
+            state.activeClipPad = padIndex
+            return (slot, state.activeDeckIsB)
+        }
+
+        guard let slot = slotAndTargetDeck.0 else { return }
+        let f0 = frameZeroCache.frameZero(for: slot.id)
+        if slotAndTargetDeck.1 {
+            deckB.load(slot: slot, frameZeroFallback: f0)
+        } else {
+            deckA.load(slot: slot, frameZeroFallback: f0)
+        }
+    }
+
+    nonisolated private func processMIDIEventOnRenderThread(_ event: RawMIDIEvent) {
+        let mappings = bridgeLock.withLock { $0.preset.midiMappings }
+
+        // Match Note Off against Momentary Punch-In FX mappings cleanly
+        if event.kind == .noteOff {
+            for map in mappings where map.kind == .noteOn && map.number == event.number {
+                if let ch = map.channel, ch != event.channel { continue }
+                if case .punchInFX(let fx) = map.action {
+                    bridgeLock.withLock { $0.activePunchIns.removeValue(forKey: fx) }
+                }
+            }
+            return
+        }
+
+        // Poly/Channel Aftertouch modulates active Punch-In FX pressure dynamically
+        if event.kind == .polyAftertouch || event.kind == .channelAftertouch {
+            bridgeLock.withLock { state in
+                for key in state.activePunchIns.keys {
+                    state.activePunchIns[key] = max(0.15, event.value)
+                }
+            }
+            return
+        }
+
+        for map in mappings {
+            if let ch = map.channel, ch != event.channel { continue }
+            guard map.kind == event.kind && map.number == event.number else { continue }
+
+            switch map.action {
+            case .triggerClipPad(let pad):
+                let grid = bridgeLock.withLock { $0.preset.quantizeGrid }
+                if let immediate = clockManager.scheduleClipTrigger(padIndex: pad, grid: grid) {
+                    executeClipSwitch(toPadIndex: immediate)
+                }
+            case .toggleOverlayPad(let pad):
+                Task { @MainActor [weak self] in
+                    self?.toggleOverlayPad(pad)
+                }
+            case .punchInFX(let fx):
+                bridgeLock.withLock { $0.activePunchIns[fx] = max(0.2, event.value) }
+            case .recallScene(let scenePad):
+                Task { @MainActor [weak self] in
+                    self?.recallScene(scenePad)
+                }
+            case .crossfader:
+                bridgeLock.withLock {
+                    $0.crossfadeTarget = event.value
+                    $0.crossfadeCurrent = event.value
+                }
+            case .macroX:
+                bridgeLock.withLock {
+                    $0.preset.shaderParams.macroX = event.value
+                    $0.preset.shaderParams.crtIntensity = event.value
+                }
+            case .macroY:
+                bridgeLock.withLock {
+                    $0.preset.shaderParams.macroY = event.value
+                    $0.preset.shaderParams.liquidWarp = event.value * 0.75
+                }
+            case .masterDimmer:
+                bridgeLock.withLock { $0.preset.shaderParams.masterDimmer = event.value }
+            case .tapTempo:
+                clockManager.tapTempo()
+            case .nudgePhaseForward:
+                clockManager.nudgePhase(beats: 0.04)
+            case .nudgePhaseBackward:
+                clockManager.nudgePhase(beats: -0.04)
+            case .cycleMorphMode:
+                bridgeLock.withLock { state in
+                    let all = MorphTransitionMode.allCases
+                    let next = (Int(state.preset.shaderParams.morphMode.rawValue) + 1) % all.count
+                    state.preset.shaderParams.morphMode = all[next]
+                }
+            case .toggleAutoReactivity:
+                bridgeLock.withLock { $0.preset.shaderParams.autoEnergyReactivity.toggle() }
+            }
+        }
+    }
+
+    private func refreshUISnapshot() {
+        audioSnapshot = audioEngine.analysisBuffer.read()
+        beatSnapshot = clockManager.beatBuffer.read()
+        telemetry = renderEngine.telemetryBuffer.read()
+        connectedMIDIDevices = midiEngine.connectedDevices
+        recentMIDILog = midiEngine.recentMIDILog
+        queuedClipPad = clockManager.queuedClipPadIndex
+
+        let live = bridgeLock.withLock { ($0.activeClipPad, $0.activeOverlayPad, $0.activePunchIns) }
+        activeClipPad = live.0
+        activeOverlayPad = live.1
+        activePunchIns = live.2
+    }
+}

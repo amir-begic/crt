@@ -1,0 +1,319 @@
+import Foundation
+
+/// Video-to-video deck transition & morph algorithms executed on the GPU.
+public enum MorphTransitionMode: Int32, Codable, CaseIterable, Sendable {
+    case crossfade     = 0
+    case lumaWipe      = 1
+    case liquidMelt    = 2
+    case feedbackSmear = 3
+
+    public var displayName: String {
+        switch self {
+        case .crossfade:     return "Crossfade"
+        case .lumaWipe:      return "Luma Wipe"
+        case .liquidMelt:    return "Liquid Melt"
+        case .feedbackSmear: return "Feedback Smear"
+        }
+    }
+}
+
+/// GPU blend modes for compositing ProRes 4444 overlays and procedural layers.
+public enum OverlayBlendMode: Int32, Codable, CaseIterable, Sendable {
+    case normal     = 0
+    case add        = 1
+    case screen     = 2
+    case multiply   = 3
+    case difference = 4
+    case exclusion  = 5
+    case hardLight  = 6
+    case lumaKey    = 7
+
+    public var displayName: String {
+        switch self {
+        case .normal:     return "Normal"
+        case .add:        return "Add"
+        case .screen:     return "Screen"
+        case .multiply:   return "Multiply"
+        case .difference: return "Difference"
+        case .exclusion:  return "Exclusion"
+        case .hardLight:  return "Hard Light"
+        case .lumaKey:    return "Luma Key"
+        }
+    }
+}
+
+/// Built-in procedural audio-reactive Metal generators.
+public enum ProceduralGeneratorKind: Int32, Codable, CaseIterable, Sendable {
+    case none              = 0
+    case oscilloscope      = 1
+    case wireframeGrid     = 2
+    case radialSpectrum    = 3
+    case reactiveParticles = 4
+
+    public var displayName: String {
+        switch self {
+        case .none:              return "Off"
+        case .oscilloscope:      return "CRT Oscilloscope"
+        case .wireframeGrid:     return "Synth Grid"
+        case .radialSpectrum:    return "Radial Spectrum"
+        case .reactiveParticles: return "Kick Particles"
+        }
+    }
+}
+
+/// 12 momentary "Punch-In FX" mapped by default to K.O. II Group C pads.
+public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
+    case crtOverdrive         = 0
+    case vhsGlitch            = 1
+    case liquidMelt           = 2
+    case beatStrobe           = 3
+    case kaleidoscope         = 4
+    case beatStutterEighth    = 5
+    case beatStutterSixteenth = 6
+    case chromaticSplit       = 7
+    case invertFlash          = 8
+    case feedbackTunnel       = 9
+    case zoomPunch            = 10
+    case blackout             = 11
+
+    public var shortLabel: String {
+        switch self {
+        case .crtOverdrive:         return "CRT OVR"
+        case .vhsGlitch:            return "VHS TEAR"
+        case .liquidMelt:           return "LIQUID"
+        case .beatStrobe:           return "STROBE"
+        case .kaleidoscope:         return "KALEIDO"
+        case .beatStutterEighth:    return "1/8 STUT"
+        case .beatStutterSixteenth: return "1/16 STUT"
+        case .chromaticSplit:       return "RGB SPLT"
+        case .invertFlash:          return "INVERT"
+        case .feedbackTunnel:       return "TUNNEL"
+        case .zoomPunch:            return "ZOOM"
+        case .blackout:             return "BLACKOUT"
+        }
+    }
+}
+
+/// Modulation source signal available in the audio/beat modulation matrix.
+public enum ModulationSource: String, Codable, CaseIterable, Sendable {
+    case subBass
+    case kick
+    case kickOnset
+    case mid
+    case high
+    case snareOnset
+    case hiHatOnset
+    case energy
+    case buildupTension
+    case dropImpulse
+    case beatPhase
+    case beatPulse
+}
+
+/// Shader parameter destination controllable by audio/beat modulation.
+public enum ModulationTarget: String, Codable, CaseIterable, Sendable {
+    case crtIntensity
+    case bloomAmount
+    case glitchAmount
+    case liquidWarp
+    case feedbackDecay
+    case feedbackZoom
+    case chromaticAberration
+    case zoomPunch
+    case overlayOpacity
+    case proceduralOpacity
+}
+
+/// Single modulation patch cable from an audio/clock signal to a visual parameter.
+public struct ModulationRoute: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var source: ModulationSource
+    public var target: ModulationTarget
+    public var amount: Float    // -1.0 ... +1.0
+    public var enabled: Bool
+
+    public init(
+        id: UUID = UUID(),
+        source: ModulationSource,
+        target: ModulationTarget,
+        amount: Float,
+        enabled: Bool = true
+    ) {
+        self.id = id
+        self.source = source
+        self.target = target
+        self.amount = amount
+        self.enabled = enabled
+    }
+}
+
+/// Complete shader & compositor parameter snapshot evaluated once per frame before Metal encoding.
+public struct MasterShaderParams: Codable, Equatable, Sendable {
+    // Deck blending & transitions
+    public var crossfader: Float = 0.0           // 0 = Deck A, 1 = Deck B
+    public var morphMode: MorphTransitionMode = .liquidMelt
+
+    // Overlays
+    public var overlayOpacity: Float = 0.0
+    public var overlayBlendMode: OverlayBlendMode = .screen
+    public var proceduralKind: ProceduralGeneratorKind = .oscilloscope
+    public var proceduralOpacity: Float = 0.45
+    public var proceduralBlendMode: OverlayBlendMode = .add
+
+    // Ping-Pong Feedback
+    public var feedbackDecay: Float = 0.18       // 0.0 ... 0.96
+    public var feedbackZoom: Float = 0.008       // -0.05 ... +0.05
+    public var feedbackRotation: Float = 0.004   // radians/frame
+
+    // CRT / Analog Emulation
+    public var crtIntensity: Float = 0.55
+    public var scanlineDensity: Float = 240.0
+    public var curvature: Float = 0.14
+    public var bloomAmount: Float = 0.35
+
+    // Glitch / Morph / Beat FX
+    public var glitchAmount: Float = 0.0
+    public var liquidWarp: Float = 0.08
+    public var chromaticAberration: Float = 0.004
+    public var kaleidoscopeSlices: Float = 0.0   // 0 = off, 4/6/8 = mirror folds
+    public var strobeIntensity: Float = 0.0
+    public var invertAmount: Float = 0.0
+    public var zoomPunch: Float = 0.0
+
+    // Performance macros
+    public var macroX: Float = 0.5
+    public var macroY: Float = 0.5
+    public var masterDimmer: Float = 1.0
+    public var autoEnergyReactivity: Bool = true
+
+    public init() {}
+
+    /// Applies the modulation matrix + active momentary Punch-In FX onto a base parameter set,
+    /// returning the final clamped per-frame parameters sent to Metal.
+    public func evaluated(
+        audio: AudioAnalysisSnapshot,
+        beat: BeatSnapshot,
+        routes: [ModulationRoute],
+        activePunchIns: [PunchInFXKind: Float]
+    ) -> MasterShaderParams {
+        var out = self
+
+        // 1. Apply modulation matrix routes when audio reactivity is enabled
+        if autoEnergyReactivity {
+            for route in routes where route.enabled {
+                let signal = Self.sample(source: route.source, audio: audio, beat: beat)
+                let delta = signal * route.amount
+                out.apply(delta: delta, to: route.target)
+            }
+
+            // Automatic musical macro-dynamics: calm breakdowns, electric drops
+            if audio.section == .drop {
+                out.bloomAmount += audio.dropImpulse * 0.45
+                out.zoomPunch += audio.kickOnset * 0.12
+                out.chromaticAberration += audio.dropImpulse * 0.014
+            } else if audio.section == .buildup {
+                out.liquidWarp += audio.buildupTension * 0.18
+                out.feedbackDecay = min(0.92, out.feedbackDecay + audio.buildupTension * 0.25)
+            }
+        }
+
+        // 2. Layer active momentary K.O. II Punch-In FX (velocity/pressure scaled 0..1)
+        for (fx, rawIntensity) in activePunchIns where rawIntensity > 0.001 {
+            let v = min(max(rawIntensity, 0.0), 1.0)
+            switch fx {
+            case .crtOverdrive:
+                out.crtIntensity = min(1.0, out.crtIntensity + 0.65 * v)
+                out.curvature = min(0.45, out.curvature + 0.18 * v)
+                out.bloomAmount = min(1.5, out.bloomAmount + 0.60 * v)
+            case .vhsGlitch:
+                out.glitchAmount = min(1.0, out.glitchAmount + 0.85 * v)
+                out.chromaticAberration = min(0.05, out.chromaticAberration + 0.02 * v)
+            case .liquidMelt:
+                out.liquidWarp = min(1.0, out.liquidWarp + 0.75 * v)
+            case .beatStrobe:
+                let pulse = BeatMath.beatPulse(beatPosition: beat.beatPosition, division: 0.5, sharpness: 6.0)
+                out.strobeIntensity = max(out.strobeIntensity, pulse * v)
+            case .kaleidoscope:
+                out.kaleidoscopeSlices = max(out.kaleidoscopeSlices, v > 0.65 ? 8.0 : 6.0)
+            case .beatStutterEighth, .beatStutterSixteenth:
+                // Stutter transport is handled by the deck clock; add subtle visual crispness
+                out.chromaticAberration = min(0.05, out.chromaticAberration + 0.008 * v)
+            case .chromaticSplit:
+                out.chromaticAberration = min(0.06, out.chromaticAberration + 0.032 * v)
+            case .invertFlash:
+                out.invertAmount = max(out.invertAmount, v)
+            case .feedbackTunnel:
+                out.feedbackDecay = max(out.feedbackDecay, 0.88 * v)
+                out.feedbackZoom = max(out.feedbackZoom, 0.032 * v)
+                out.feedbackRotation = max(out.feedbackRotation, 0.025 * v)
+            case .zoomPunch:
+                out.zoomPunch = min(0.45, out.zoomPunch + 0.24 * v)
+            case .blackout:
+                out.masterDimmer = 0.0
+            }
+        }
+
+        // 3. Clamp to safe GPU shader ranges
+        out.crossfader = clamp(out.crossfader, 0, 1)
+        out.overlayOpacity = clamp(out.overlayOpacity, 0, 1)
+        out.proceduralOpacity = clamp(out.proceduralOpacity, 0, 1)
+        out.feedbackDecay = clamp(out.feedbackDecay, 0, 0.96)
+        out.crtIntensity = clamp(out.crtIntensity, 0, 1)
+        out.curvature = clamp(out.curvature, 0, 0.5)
+        out.bloomAmount = clamp(out.bloomAmount, 0, 1.5)
+        out.glitchAmount = clamp(out.glitchAmount, 0, 1)
+        out.liquidWarp = clamp(out.liquidWarp, 0, 1)
+        out.chromaticAberration = clamp(out.chromaticAberration, 0, 0.08)
+        out.strobeIntensity = clamp(out.strobeIntensity, 0, 1)
+        out.invertAmount = clamp(out.invertAmount, 0, 1)
+        out.zoomPunch = clamp(out.zoomPunch, 0, 0.5)
+        out.masterDimmer = clamp(out.masterDimmer, 0, 1)
+
+        return out
+    }
+
+    private static func sample(source: ModulationSource, audio: AudioAnalysisSnapshot, beat: BeatSnapshot) -> Float {
+        switch source {
+        case .subBass:        return audio.subBass
+        case .kick:           return audio.kick
+        case .kickOnset:      return audio.kickOnset
+        case .mid:            return audio.mid
+        case .high:           return audio.high
+        case .snareOnset:     return audio.snareOnset
+        case .hiHatOnset:     return audio.hiHatOnset
+        case .energy:         return audio.energy
+        case .buildupTension: return audio.buildupTension
+        case .dropImpulse:    return audio.dropImpulse
+        case .beatPhase:      return Float(beat.beatPhase)
+        case .beatPulse:      return BeatMath.beatPulse(beatPosition: beat.beatPosition)
+        }
+    }
+
+    private mutating func apply(delta: Float, to target: ModulationTarget) {
+        switch target {
+        case .crtIntensity:        crtIntensity += delta
+        case .bloomAmount:         bloomAmount += delta
+        case .glitchAmount:        glitchAmount += delta
+        case .liquidWarp:          liquidWarp += delta
+        case .feedbackDecay:       feedbackDecay += delta
+        case .feedbackZoom:        feedbackZoom += delta * 0.04
+        case .chromaticAberration: chromaticAberration += delta * 0.03
+        case .zoomPunch:           zoomPunch += delta * 0.2
+        case .overlayOpacity:      overlayOpacity += delta
+        case .proceduralOpacity:   proceduralOpacity += delta
+        }
+    }
+
+    private func clamp(_ value: Float, _ lo: Float, _ hi: Float) -> Float {
+        min(max(value, lo), hi)
+    }
+
+    /// Sensible club-ready default modulation wiring out of the box.
+    public static let defaultRoutes: [ModulationRoute] = [
+        ModulationRoute(source: .kickOnset, target: .zoomPunch, amount: 0.35),
+        ModulationRoute(source: .subBass, target: .liquidWarp, amount: 0.25),
+        ModulationRoute(source: .snareOnset, target: .glitchAmount, amount: 0.30),
+        ModulationRoute(source: .energy, target: .bloomAmount, amount: 0.35),
+        ModulationRoute(source: .dropImpulse, target: .chromaticAberration, amount: 0.60),
+    ]
+}

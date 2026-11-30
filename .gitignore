@@ -1,0 +1,17 @@
+# SwiftPM & Xcode
+.build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# macOS
+.DS_Store
+*.app/
+dist/
+
+# Runtime ProRes media cache & user sets
+.crt-cache/
+*.crtcache/
