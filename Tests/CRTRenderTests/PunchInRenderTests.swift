@@ -8,7 +8,13 @@ import Testing
 /// Renders every punch-in effect over a generated test image through the real Metal pipeline.
 /// Proves the shaders compile and every effect produces a picture. Set `CRT_RENDER_DUMP=<dir>`
 /// to also write the frames as PNGs for a visual check.
-@Suite(.serialized) struct PunchInRenderTests {
+/// CI runners (macOS VMs) may not have a GPU that can run the renderer; skip there.
+enum RenderSupport {
+    static let available: Bool = (try? MetalRenderEngine()) != nil
+}
+
+@Suite(.serialized, .enabled(if: RenderSupport.available, "needs a Metal GPU"))
+struct PunchInRenderTests {
     static let width = 1920, height = 1080
 
     /// A colourful test image: gradient background, discs and a large "CRT" wordmark.
