@@ -209,10 +209,15 @@ public struct ControlDeckView: View {
         } label: {
             KeyMenuLabel(
                 legend: "out",
-                value: engine.selectedOutputScreenIndex.map { "\($0 + 1)" } ?? "off",
+                value: engine.isWaitingForOutputDisplay
+                    ? "wait"
+                    : (engine.selectedOutputScreenIndex.map { "\($0 + 1)" } ?? "off"),
                 isLit: engine.selectedOutputScreenIndex != nil
             )
         }
+        .help(engine.isWaitingForOutputDisplay
+              ? "The output display was unplugged. CRT keeps running and reopens the output when the same display is plugged back in."
+              : "Fullscreen output display")
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
