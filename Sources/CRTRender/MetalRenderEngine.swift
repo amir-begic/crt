@@ -94,15 +94,23 @@ public final class MetalSurfaceView: NSView {
 
     public init(device: MTLDevice, lowLatencyDoubleBuffer: Bool = true) {
         super.init(frame: .zero)
-        self.wantsLayer = true
         metalLayer.device = device
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
         metalLayer.presentsWithTransaction = false
         metalLayer.displaySyncEnabled = true
         metalLayer.maximumDrawableCount = lowLatencyDoubleBuffer ? 2 : 3
-        self.layer = metalLayer
+        // Layer-backed via makeBackingLayer(); content comes only from Metal presents, so
+        // AppKit must never redraw or invalidate this view on its own.
+        self.wantsLayer = true
+        self.layerContentsRedrawPolicy = .never
     }
+
+    public override func makeBackingLayer() -> CALayer {
+        metalLayer
+    }
+
+    public override var wantsUpdateLayer: Bool { true }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
@@ -119,7 +127,9 @@ public final class MetalSurfaceView: NSView {
 
     public func updateDrawableSize() {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        metalLayer.contentsScale = scale
+        if metalLayer.contentsScale != scale {
+            metalLayer.contentsScale = scale
+        }
         let w = max(1, Int(bounds.width * scale))
         let h = max(1, Int(bounds.height * scale))
         if Int(metalLayer.drawableSize.width) != w || Int(metalLayer.drawableSize.height) != h {
@@ -161,7 +171,8 @@ public final class MetalRenderEngine: @unchecked Sendable {
     private let layerLock = OSAllocatedUnfairLock<(hdmi: CAMetalLayer?, preview: CAMetalLayer?)>(initialState: (nil, nil))
     public let telemetryBuffer = TripleBuffer<RenderTelemetry>(initialValue: RenderTelemetry())
 
-    private var lastFrameTimestamp: CFTimeInterval = 0
+    private var fpsWindowStart: CFTimeInterval = 0
+    private var fpsWindowFrames = 0
     private var smoothedFPS: Double = 60.0
     private var startTime: CFTimeInterval = ProcessInfo.processInfo.systemUptime
 
@@ -249,12 +260,17 @@ public final class MetalRenderEngine: @unchecked Sendable {
         deckBBuffer: CVPixelBuffer?,
         overlayBuffer: CVPixelBuffer?
     ) {
+        // Count frames over ~0.5 s windows: a stable, true frame rate rather than an average
+        // of per-frame intervals, which jitter with every scheduling hiccup.
         let frameStart = ProcessInfo.processInfo.systemUptime
-        if lastFrameTimestamp > 0 {
-            let dt = max(0.001, frameStart - lastFrameTimestamp)
-            smoothedFPS = smoothedFPS * 0.9 + (1.0 / dt) * 0.1
+        if fpsWindowStart == 0 { fpsWindowStart = frameStart }
+        fpsWindowFrames += 1
+        let windowElapsed = frameStart - fpsWindowStart
+        if windowElapsed >= 0.5 {
+            smoothedFPS = Double(fpsWindowFrames) / windowElapsed
+            fpsWindowFrames = 0
+            fpsWindowStart = frameStart
         }
-        lastFrameTimestamp = frameStart
 
         // 1. Upload latest 1D audio waveform & FFT textures (tiny: 3 KB total)
         audioTextures.waveform.withUnsafeBufferPointer { ptr in

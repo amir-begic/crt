@@ -36,14 +36,11 @@ public final class PerformanceEngineController: ObservableObject {
     @Published public var queuedClipPad: Int? = nil
     @Published public var activePunchIns: [PunchInFXKind: Float] = [:]
 
-    @Published public var audioSnapshot: AudioAnalysisSnapshot = .zero
-    @Published public var beatSnapshot: BeatSnapshot = .initial
-    @Published public var telemetry: RenderTelemetry = RenderTelemetry()
+    /// 30 Hz meters & MIDI monitor, isolated so they don't invalidate the whole Control Deck.
+    public let monitor = LiveMonitorModel()
 
     @Published public var audioSourceKind: AudioInputSourceKind = .rekordboxProcessTap
     @Published public var clockSourceKind: ClockSourceKind = .abletonLink
-    @Published public var connectedMIDIDevices: [String] = []
-    @Published public var recentMIDILog: [RawMIDIEvent] = []
     @Published public var midiLearnTargetLabel: String? = nil
 
     @Published public var availableScreens: [NSScreen] = NSScreen.screens
@@ -69,6 +66,18 @@ public final class PerformanceEngineController: ObservableObject {
     }
 
     private let bridgeLock = OSAllocatedUnfairLock(initialState: RenderBridgeState())
+
+    /// Render-rate cap. On displays faster than this (e.g. 120 Hz ProMotion) the engine renders
+    /// every Nth vsync instead of every one, keeping even frame pacing while halving GPU/CPU load.
+    /// Per-frame effects (e.g. crossfade easing) are tuned for 60 Hz.
+    public static let targetFrameRate: Double = 60
+
+    /// Render every `divisor`-th display-link tick. Written on main, read on the display-link thread.
+    private struct FramePacer {
+        var divisor = 1
+        var tick = 0
+    }
+    private let framePacer = OSAllocatedUnfairLock(initialState: FramePacer())
     private let renderScratch = RenderScratchBox()
 
     // External HDMI Fullscreen Window & DisplayLink
@@ -156,6 +165,19 @@ public final class PerformanceEngineController: ObservableObject {
     public func syncPresetToBridge() {
         let copy = preset
         bridgeLock.withLock { $0.preset = copy }
+    }
+
+    /// Applies an in-progress edit (e.g. a slider mid-drag) straight to the render thread's
+    /// copy of the preset without publishing `preset`, so continuous gestures don't re-render
+    /// the whole Control Deck on every tick. Follow up with `commitPresetEdit` when done.
+    public func previewPresetEdit(_ edit: (inout ShowPreset) -> Void) {
+        bridgeLock.withLock { edit(&$0.preset) }
+    }
+
+    /// Applies a finished edit to the published preset and pushes it to the render thread.
+    public func commitPresetEdit(_ edit: (inout ShowPreset) -> Void) {
+        edit(&preset)
+        syncPresetToBridge()
     }
 
     // MARK: - External HDMI Fullscreen Output & Hot-Plug Recovery
@@ -263,7 +285,7 @@ public final class PerformanceEngineController: ObservableObject {
                     from: url,
                     padIndex: padIndex,
                     preserveAlpha: preserveAlpha,
-                    nativeBPM: beatSnapshot.bpm
+                    nativeBPM: clockManager.beatBuffer.read().bpm
                 )
                 if group == .a {
                     preset.clipSlots.removeAll { $0.padIndex == padIndex }
@@ -409,6 +431,13 @@ public final class PerformanceEngineController: ObservableObject {
             return kCVReturnSuccess
         }, selfPtr)
 
+        // Integer-divisor pacing: the largest divisor that keeps the rate >= target
+        // (120 Hz → 60 fps, 60 Hz → 60 fps, 144 Hz → 72 fps, 90 Hz → 90 fps).
+        let period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(validLink)
+        let refreshRate = period.timeValue > 0 ? Double(period.timeScale) / Double(period.timeValue) : 60
+        let divisor = max(1, Int(refreshRate / Self.targetFrameRate + 0.01))
+        framePacer.withLock { $0 = FramePacer(divisor: divisor, tick: 0) }
+
         CVDisplayLinkStart(validLink)
         self.displayLink = validLink
     }
@@ -422,6 +451,12 @@ public final class PerformanceEngineController: ObservableObject {
 
     /// Executes once per external-display vsync on the CVDisplayLink high-priority thread.
     nonisolated private func renderTick(hostTime: CFTimeInterval) {
+        let shouldRender = framePacer.withLock { pacer -> Bool in
+            defer { pacer.tick = (pacer.tick + 1) % pacer.divisor }
+            return pacer.tick == 0
+        }
+        guard shouldRender else { return }
+
         // 1. Drain CoreMIDI events (< 1 ms latency)
         midiEngine.eventQueue.drain(into: &renderScratch.midiEvents)
         for event in renderScratch.midiEvents {
@@ -589,16 +624,21 @@ public final class PerformanceEngineController: ObservableObject {
     }
 
     private func refreshUISnapshot() {
-        audioSnapshot = audioEngine.analysisBuffer.read()
-        beatSnapshot = clockManager.beatBuffer.read()
-        telemetry = renderEngine.telemetryBuffer.read()
-        connectedMIDIDevices = midiEngine.connectedDevices
-        recentMIDILog = midiEngine.recentMIDILog
-        queuedClipPad = clockManager.queuedClipPadIndex
+        monitor.update(
+            audio: audioEngine.analysisBuffer.read(),
+            beat: clockManager.beatBuffer.read(),
+            telemetry: renderEngine.telemetryBuffer.read()
+        )
+        monitor.update(connectedMIDIDevices: midiEngine.connectedDevices, recentMIDILog: midiEngine.recentMIDILog)
+
+        // Assigning a @Published property fires objectWillChange even when the value is
+        // unchanged, which would re-render the entire Control Deck at 30 Hz. Only write on change.
+        let queued = clockManager.queuedClipPadIndex
+        if queuedClipPad != queued { queuedClipPad = queued }
 
         let live = bridgeLock.withLock { ($0.activeClipPad, $0.activeOverlayPad, $0.activePunchIns) }
-        activeClipPad = live.0
-        activeOverlayPad = live.1
-        activePunchIns = live.2
+        if activeClipPad != live.0 { activeClipPad = live.0 }
+        if activeOverlayPad != live.1 { activeOverlayPad = live.1 }
+        if activePunchIns != live.2 { activePunchIns = live.2 }
     }
 }

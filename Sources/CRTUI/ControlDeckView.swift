@@ -21,7 +21,7 @@ public struct MetalPreviewView: NSViewRepresentable {
     }
 
     public func updateNSView(_ nsView: MetalSurfaceView, context: Context) {
-        nsView.updateDrawableSize()
+        // Drawable size is maintained by MetalSurfaceView.layout(); nothing to sync here.
     }
 }
 
@@ -75,17 +75,7 @@ public struct ControlDeckView: View {
                     .background(Color.white.opacity(0.08))
                     .cornerRadius(4)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(format: "%.1f BPM", engine.beatSnapshot.bpm))
-                        .font(.system(size: 16, weight: .bold, design: .monospaced))
-                    HStack(spacing: 4) {
-                        ForEach(0..<4, id: \.self) { beatIdx in
-                            Circle()
-                                .fill(engine.beatSnapshot.beatInBar == beatIdx ? accentOrange : Color.white.opacity(0.18))
-                                .frame(width: 7, height: 7)
-                        }
-                    }
-                }
+                BeatReadout(monitor: engine.monitor, accent: accentOrange)
 
                 Button("TAP") { engine.clockManager.tapTempo() }
                     .buttonStyle(.bordered)
@@ -121,21 +111,7 @@ public struct ControlDeckView: View {
 
             // 6-Band DJ Audio Meter + Drop Section Badge
             HStack(spacing: 10) {
-                audioMeterBars
-
-                Text(engine.audioSnapshot.section.displayName)
-                    .font(.system(size: 11, weight: .black, design: .monospaced))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(sectionColor(engine.audioSnapshot.section).opacity(0.25))
-                    .foregroundColor(sectionColor(engine.audioSnapshot.section))
-                    .cornerRadius(4)
-
-                if engine.audioSnapshot.isSilent {
-                    Text("SILENT (Check Audio Permission)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(.yellow)
-                }
+                AudioMeterStrip(monitor: engine.monitor, lowAccent: accentOrange, highAccent: accentCyan)
 
                 Button(engine.audioSourceKind == .rekordboxProcessTap ? "AUDIO: TAP" : "AUDIO: LINE-IN") {
                     let next: AudioInputSourceKind = engine.audioSourceKind == .rekordboxProcessTap
@@ -151,9 +127,7 @@ public struct ControlDeckView: View {
 
             // GPU Telemetry + HDMI Screen Picker + LIVE LOCK
             HStack(spacing: 8) {
-                Text(String(format: "%.0f FPS · %.1fms", engine.telemetry.fps, engine.telemetry.gpuFrameTimeMs))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(accentCyan)
+                TelemetryReadout(monitor: engine.monitor, accent: accentCyan)
 
                 Menu {
                     Button("HDMI Off (Preview Only)") { engine.openHDMIOutput(onScreenIndex: nil) }
@@ -189,25 +163,6 @@ public struct ControlDeckView: View {
         .padding(.vertical, 8)
         .background(panelBG)
         .cornerRadius(8)
-    }
-
-    private var audioMeterBars: some View {
-        let bands: [Float] = [
-            engine.audioSnapshot.subBass,
-            engine.audioSnapshot.kick,
-            engine.audioSnapshot.lowMid,
-            engine.audioSnapshot.mid,
-            engine.audioSnapshot.high,
-            engine.audioSnapshot.air
-        ]
-        return HStack(alignment: .bottom, spacing: 3) {
-            ForEach(0..<bands.count, id: \.self) { idx in
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(idx < 2 ? accentOrange : accentCyan)
-                    .frame(width: 5, height: max(3, CGFloat(bands[idx]) * 26))
-            }
-        }
-        .frame(height: 28, alignment: .bottom)
     }
 
     // MARK: - Left Column: Live Metal Monitor & Deck Morphing
@@ -269,10 +224,7 @@ public struct ControlDeckView: View {
                     .frame(width: 150)
                 }
 
-                sliderRow(title: "PROC OPACITY", value: Binding(
-                    get: { engine.preset.shaderParams.proceduralOpacity },
-                    set: { engine.preset.shaderParams.proceduralOpacity = $0; engine.syncPresetToBridge() }
-                ), range: 0...1)
+                paramSlider("PROC OPACITY", \.shaderParams.proceduralOpacity, range: 0...1)
 
                 HStack {
                     Text("OVERLAY BLEND")
@@ -294,15 +246,9 @@ public struct ControlDeckView: View {
                     .frame(width: 150)
                 }
 
-                sliderRow(title: "OVL OPACITY", value: Binding(
-                    get: { engine.preset.shaderParams.overlayOpacity },
-                    set: { engine.preset.shaderParams.overlayOpacity = $0; engine.syncPresetToBridge() }
-                ), range: 0...1)
+                paramSlider("OVL OPACITY", \.shaderParams.overlayOpacity, range: 0...1)
 
-                sliderRow(title: "MASTER DIMMER", value: Binding(
-                    get: { engine.preset.shaderParams.masterDimmer },
-                    set: { engine.preset.shaderParams.masterDimmer = $0; engine.syncPresetToBridge() }
-                ), range: 0...1)
+                paramSlider("MASTER DIMMER", \.shaderParams.masterDimmer, range: 0...1)
             }
             .padding(10)
             .background(Color.white.opacity(0.04))
@@ -331,9 +277,7 @@ public struct ControlDeckView: View {
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundColor(.secondary)
                 Spacer()
-                Text(engine.connectedMIDIDevices.isEmpty ? "NO USB MIDI" : engine.connectedMIDIDevices.joined(separator: ", "))
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundColor(engine.connectedMIDIDevices.isEmpty ? .gray : .green)
+                MIDIDeviceLabel(monitor: engine.monitor)
                 Button(showMIDIMonitor ? "HIDE MIDI LOG" : "MIDI MONITOR") {
                     showMIDIMonitor.toggle()
                 }
@@ -392,17 +336,8 @@ public struct ControlDeckView: View {
                     Text("LIVE COREMIDI INSPECTOR")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundColor(accentCyan)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(engine.recentMIDILog) { ev in
-                                Text("[\(ev.sourceName)] \(ev.summaryText)")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundColor(.white.opacity(0.85))
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(height: 85)
+                    MIDILogList(monitor: engine.monitor)
+                        .frame(height: 85)
                 }
                 .padding(8)
                 .background(Color.black.opacity(0.6))
@@ -530,7 +465,7 @@ public struct ControlDeckView: View {
         onMIDILearn: @escaping () -> Void
     ) -> some View {
         ZStack(alignment: .bottomLeading) {
-            if let path = thumbnailPath, let nsImage = NSImage(contentsOfFile: path) {
+            if let path = thumbnailPath, let nsImage = ThumbnailCache.shared.image(atPath: path) {
                 Image(nsImage: nsImage)
                     .resizable()
                     .scaledToFill()
@@ -596,34 +531,13 @@ public struct ControlDeckView: View {
                 }
 
                 VStack(spacing: 7) {
-                    sliderRow(title: "CRT ANALOG", value: Binding(
-                        get: { engine.preset.shaderParams.crtIntensity },
-                        set: { engine.preset.shaderParams.crtIntensity = $0; engine.syncPresetToBridge() }
-                    ), range: 0...1)
-                    sliderRow(title: "CURVATURE", value: Binding(
-                        get: { engine.preset.shaderParams.curvature },
-                        set: { engine.preset.shaderParams.curvature = $0; engine.syncPresetToBridge() }
-                    ), range: 0...0.45)
-                    sliderRow(title: "PHOSPHOR BLOOM", value: Binding(
-                        get: { engine.preset.shaderParams.bloomAmount },
-                        set: { engine.preset.shaderParams.bloomAmount = $0; engine.syncPresetToBridge() }
-                    ), range: 0...1.5)
-                    sliderRow(title: "FEEDBACK TRAILS", value: Binding(
-                        get: { engine.preset.shaderParams.feedbackDecay },
-                        set: { engine.preset.shaderParams.feedbackDecay = $0; engine.syncPresetToBridge() }
-                    ), range: 0...0.95)
-                    sliderRow(title: "LIQUID WARP", value: Binding(
-                        get: { engine.preset.shaderParams.liquidWarp },
-                        set: { engine.preset.shaderParams.liquidWarp = $0; engine.syncPresetToBridge() }
-                    ), range: 0...1)
-                    sliderRow(title: "VHS GLITCH", value: Binding(
-                        get: { engine.preset.shaderParams.glitchAmount },
-                        set: { engine.preset.shaderParams.glitchAmount = $0; engine.syncPresetToBridge() }
-                    ), range: 0...1)
-                    sliderRow(title: "RGB SPLIT", value: Binding(
-                        get: { engine.preset.shaderParams.chromaticAberration },
-                        set: { engine.preset.shaderParams.chromaticAberration = $0; engine.syncPresetToBridge() }
-                    ), range: 0...0.05)
+                    paramSlider("CRT ANALOG", \.shaderParams.crtIntensity, range: 0...1)
+                    paramSlider("CURVATURE", \.shaderParams.curvature, range: 0...0.45)
+                    paramSlider("PHOSPHOR BLOOM", \.shaderParams.bloomAmount, range: 0...1.5)
+                    paramSlider("FEEDBACK TRAILS", \.shaderParams.feedbackDecay, range: 0...0.95)
+                    paramSlider("LIQUID WARP", \.shaderParams.liquidWarp, range: 0...1)
+                    paramSlider("VHS GLITCH", \.shaderParams.glitchAmount, range: 0...1)
+                    paramSlider("RGB SPLIT", \.shaderParams.chromaticAberration, range: 0...0.05)
                 }
                 .padding(10)
                 .background(Color.white.opacity(0.04))
@@ -645,10 +559,13 @@ public struct ControlDeckView: View {
                                 .font(.system(size: 10, design: .monospaced))
                                 .lineLimit(1)
                             Spacer()
-                            Slider(value: Binding(
-                                get: { engine.preset.modulationRoutes[idx].amount },
-                                set: { engine.preset.modulationRoutes[idx].amount = $0; engine.syncPresetToBridge() }
-                            ), in: -1...1)
+                            DraftSlider(
+                                value: route.amount,
+                                range: -1...1,
+                                accent: accentOrange,
+                                onPreview: { v in engine.previewPresetEdit { $0.modulationRoutes[idx].amount = v } },
+                                onCommit: { v in engine.commitPresetEdit { $0.modulationRoutes[idx].amount = v } }
+                            )
                             .frame(width: 70)
                         }
                     }
@@ -663,18 +580,72 @@ public struct ControlDeckView: View {
         .cornerRadius(8)
     }
 
-    private func sliderRow(title: String, value: Binding<Float>, range: ClosedRange<Float>) -> some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundColor(.white.opacity(0.75))
-                .frame(width: 105, alignment: .leading)
-            Slider(value: value, in: range)
-                .tint(accentOrange)
-            Text(String(format: "%.2f", value.wrappedValue))
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundColor(.secondary)
-                .frame(width: 34, alignment: .trailing)
+    /// Labeled slider bound to a preset value. Drags stay local to the slider (see `DraftSlider`).
+    private func paramSlider(_ title: String, _ keyPath: WritableKeyPath<ShowPreset, Float>, range: ClosedRange<Float>) -> some View {
+        DraftSlider(
+            title: title,
+            value: engine.preset[keyPath: keyPath],
+            range: range,
+            accent: accentOrange,
+            onPreview: { v in engine.previewPresetEdit { $0[keyPath: keyPath] = v } },
+            onCommit: { v in engine.commitPresetEdit { $0[keyPath: keyPath] = v } }
+        )
+    }
+}
+
+// MARK: - Live Readout Leaf Views
+//
+// Each observes only `LiveMonitorModel`, so 30 Hz meter updates re-evaluate these few views
+// instead of the entire Control Deck.
+
+private struct BeatReadout: View {
+    @ObservedObject var monitor: LiveMonitorModel
+    let accent: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(String(format: "%.1f BPM", monitor.bpm))
+                .font(.system(size: 16, weight: .bold, design: .monospaced))
+            HStack(spacing: 4) {
+                ForEach(0..<4, id: \.self) { beatIdx in
+                    Circle()
+                        .fill(monitor.beatInBar == beatIdx ? accent : Color.white.opacity(0.18))
+                        .frame(width: 7, height: 7)
+                }
+            }
+        }
+    }
+}
+
+private struct AudioMeterStrip: View {
+    @ObservedObject var monitor: LiveMonitorModel
+    let lowAccent: Color
+    let highAccent: Color
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(0..<monitor.bands.count, id: \.self) { idx in
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(idx < 2 ? lowAccent : highAccent)
+                        .frame(width: 5, height: max(3, CGFloat(monitor.bands[idx]) * 26))
+                }
+            }
+            .frame(height: 28, alignment: .bottom)
+
+            Text(monitor.section.displayName)
+                .font(.system(size: 11, weight: .black, design: .monospaced))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(sectionColor(monitor.section).opacity(0.25))
+                .foregroundColor(sectionColor(monitor.section))
+                .cornerRadius(4)
+
+            if monitor.isSilent {
+                Text("SILENT (Check Audio Permission)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.yellow)
+            }
         }
     }
 
@@ -682,8 +653,107 @@ public struct ControlDeckView: View {
         switch section {
         case .breakdown: return .blue
         case .buildup:   return .yellow
-        case .drop:      return accentOrange
+        case .drop:      return lowAccent
         case .groove:    return .green
+        }
+    }
+}
+
+private struct TelemetryReadout: View {
+    @ObservedObject var monitor: LiveMonitorModel
+    let accent: Color
+
+    var body: some View {
+        Text(String(format: "%d FPS · %.1fms", monitor.fps, monitor.gpuFrameTimeMs))
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundColor(accent)
+    }
+}
+
+private struct MIDIDeviceLabel: View {
+    @ObservedObject var monitor: LiveMonitorModel
+
+    var body: some View {
+        Text(monitor.connectedMIDIDevices.isEmpty ? "NO USB MIDI" : monitor.connectedMIDIDevices.joined(separator: ", "))
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .foregroundColor(monitor.connectedMIDIDevices.isEmpty ? .gray : .green)
+    }
+}
+
+private struct MIDILogList: View {
+    @ObservedObject var monitor: LiveMonitorModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(monitor.recentMIDILog) { ev in
+                    Text("[\(ev.sourceName)] \(ev.summaryText)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.85))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+// MARK: - Draft Slider
+
+/// A slider that keeps its in-progress value in local state while being dragged.
+///
+/// Writing `engine.preset` on every drag tick would publish the engine and re-render the whole
+/// Control Deck at mouse-event rate. Instead, intermediate values go to `onPreview` (straight to
+/// the render thread) and only the final value is committed through `onCommit`, so a drag
+/// re-renders just this view until it ends.
+private struct DraftSlider: View {
+    var title: String? = nil
+    let value: Float
+    let range: ClosedRange<Float>
+    let accent: Color
+    let onPreview: (Float) -> Void
+    let onCommit: (Float) -> Void
+
+    @State private var draft: Float?
+    @State private var isEditing = false
+
+    var body: some View {
+        let shown = draft ?? value
+        HStack(spacing: 8) {
+            if let title {
+                Text(title)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.75))
+                    .frame(width: 105, alignment: .leading)
+            }
+            Slider(
+                value: Binding(
+                    get: { shown },
+                    set: { newValue in
+                        if isEditing {
+                            draft = newValue
+                            onPreview(newValue)
+                        } else {
+                            // Changes outside a drag gesture (keyboard, accessibility) commit directly.
+                            onCommit(newValue)
+                        }
+                    }
+                ),
+                in: range,
+                onEditingChanged: { editing in
+                    isEditing = editing
+                    if !editing, let final = draft {
+                        onCommit(final)
+                        draft = nil
+                    }
+                }
+            )
+            .tint(accent)
+            if title != nil {
+                Text(String(format: "%.2f", shown))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .frame(width: 34, alignment: .trailing)
+            }
         }
     }
 }
