@@ -179,13 +179,20 @@ static inline float3 srgbToLinear(float3 c) {
     return select(c / 12.92, pow((c + 0.055) / 1.055, float3(2.4)), c > 0.04045);
 }
 
+/// Deck/overlay colour in linear light. `flag` is `hasDeckA/B` / `hasOverlay`: 1 = 8-bit sRGB
+/// texture the GPU already linearized; 2 = 10-bit+ half-float frame still gamma-encoded, decoded
+/// here with the same sRGB curve so both look identical.
+static inline float3 deckRGB(float4 c, int flag) {
+    return flag == 2 ? srgbToLinear(max(c.rgb, 0.0)) : c.rgb;
+}
+
 /// The two decks mixed by the crossfader (morph modes ignored), or the fallback plasma.
 static inline float3 sampleScene(
     float2 uv, constant FrameUniforms& u,
     texture2d<float> deckA, texture2d<float> deckB, sampler s
 ) {
-    float3 a = u.hasDeckA != 0 ? deckA.sample(s, uv).rgb : fallbackPlasma(uv, u);
-    float3 b = u.hasDeckB != 0 ? deckB.sample(s, uv).rgb : fallbackPlasma(uv + float2(0.15, -0.1), u);
+    float3 a = u.hasDeckA != 0 ? deckRGB(deckA.sample(s, uv), u.hasDeckA) : fallbackPlasma(uv, u);
+    float3 b = u.hasDeckB != 0 ? deckRGB(deckB.sample(s, uv), u.hasDeckB) : fallbackPlasma(uv + float2(0.15, -0.1), u);
     return mix(a, b, smoothstep(0.0, 1.0, saturate(u.crossfader)));
 }
 
@@ -423,8 +430,8 @@ fragment float4 composite_decks_fragment(
     constexpr sampler linSamp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
 
-    float3 colA = u.hasDeckA != 0 ? deckATex.sample(linSamp, uv).rgb : fallbackPlasma(uv, u);
-    float3 colB = u.hasDeckB != 0 ? deckBTex.sample(linSamp, uv).rgb : fallbackPlasma(uv + float2(0.15, -0.1), u);
+    float3 colA = u.hasDeckA != 0 ? deckRGB(deckATex.sample(linSamp, uv), u.hasDeckA) : fallbackPlasma(uv, u);
+    float3 colB = u.hasDeckB != 0 ? deckRGB(deckBTex.sample(linSamp, uv), u.hasDeckB) : fallbackPlasma(uv + float2(0.15, -0.1), u);
 
     // Dual-deck Video-to-Video Morph / Transition
     float t = saturate(u.crossfader);
@@ -444,8 +451,8 @@ fragment float4 composite_decks_fragment(
             float dispStrength = sin(t * 3.14159265) * (0.14 + u.subBass * 0.16);
             float2 flowA = float2(luminance(colB) - 0.5, valueNoise(uv * 5.0 + u.time) - 0.5) * dispStrength;
             float2 flowB = float2(luminance(colA) - 0.5, valueNoise(uv * 5.0 - u.time) - 0.5) * dispStrength;
-            float3 warpedA = u.hasDeckA != 0 ? deckATex.sample(linSamp, uv + flowA).rgb : fallbackPlasma(uv + flowA, u);
-            float3 warpedB = u.hasDeckB != 0 ? deckBTex.sample(linSamp, uv - flowB).rgb : fallbackPlasma(uv - flowB, u);
+            float3 warpedA = u.hasDeckA != 0 ? deckRGB(deckATex.sample(linSamp, uv + flowA), u.hasDeckA) : fallbackPlasma(uv + flowA, u);
+            float3 warpedB = u.hasDeckB != 0 ? deckRGB(deckBTex.sample(linSamp, uv - flowB), u.hasDeckB) : fallbackPlasma(uv - flowB, u);
             baseCol = mix(warpedA, warpedB, smoothstep(0.0, 1.0, t));
         } else {
             // Feedback Smear Cut
@@ -458,6 +465,7 @@ fragment float4 composite_decks_fragment(
     // Layer 2A: ProRes 4444 Alpha Video / Image Overlay
     if (u.hasOverlay != 0 && u.overlayOpacity > 0.001) {
         float4 ov = overlayTex.sample(linSamp, uv);
+        ov.rgb = deckRGB(ov, u.hasOverlay);
         baseCol = applyBlendMode(baseCol, ov.rgb, ov.a * u.overlayOpacity, u.overlayBlendMode);
     }
 

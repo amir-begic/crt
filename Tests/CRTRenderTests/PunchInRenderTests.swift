@@ -44,14 +44,14 @@ import Testing
         return pb
     }
 
-    static func render(_ engine: MetalRenderEngine, image: CVPixelBuffer, punchIns: [PunchInFXKind: Float]) throws -> [UInt8] {
+    static func render(_ engine: MetalRenderEngine, image: CVPixelBuffer, punchIns: [PunchInFXKind: Float], frames: Int = 3) throws -> [UInt8] {
         var base = MasterShaderParams()
         base.proceduralOpacity = 0   // generators off: look at the punch-in alone
         base.feedbackDecay = 0
         var beat = BeatSnapshot.initial
         beat.beatPosition = 8.1      // just after a downbeat
         let params = base.evaluated(audio: .zero, beat: beat, routes: [], activePunchIns: punchIns)
-        for _ in 0..<3 {             // a few frames so feedback-based effects settle
+        for _ in 0..<frames {        // a few frames so feedback-based effects settle
             engine.renderFrame(
                 hostTime: 0, params: params, audio: .zero, audioTextures: .empty, beat: beat,
                 deckABuffer: image, deckBBuffer: nil, overlayBuffer: nil

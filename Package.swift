@@ -169,7 +169,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CRTRenderTests",
-            dependencies: ["CRTRender", "CRTCore"]
+            dependencies: ["CRTRender", "CRTCore", "CRTMedia"]
         ),
     ],
     cxxLanguageStandard: .cxx17

@@ -27,7 +27,7 @@
 5. **Metal 3 Render Thread (`CRTRender`):**
    - Driven by an external-display-locked refresh callback (`CVDisplayLink`).
    - Single `MTLCommandBuffer` per frame executing in 16-bit linear HDR (`rgba16Float`):
-     1. Dual-deck YCbCr → Linear RGB + Video-to-Video Morph (Crossfade, Luma Wipe, Liquid Displacement, Feedback Smear).
+     1. Dual-deck decode (ProRes frames arrive as half-float RGBA, keeping 10+ bits; sRGB-decoded to linear in the shader) + Video-to-Video Morph (Crossfade, Luma Wipe, Liquid Displacement, Feedback Smear).
      2. Multi-layer Overlay Compositor (ProRes 4444 alpha + 8 GPU blend modes + procedural audio-reactive Metal generators).
      3. Ping-Pong Feedback Buffer.
      4. Master FX Post-Processing (CRT/Analog phosphor + scanlines + halation, VHS Glitch, Liquid Warp, Beat Strobe, Code glyphs, Hue Flip).

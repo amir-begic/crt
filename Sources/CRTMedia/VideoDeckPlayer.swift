@@ -40,7 +40,7 @@ public final class BankFrameZeroCache: @unchecked Sendable {
             return nil
         }
         let settings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: VideoDeckPlayer.decodePixelFormat,
             kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]
         ]
@@ -78,6 +78,11 @@ public final class VideoDeckPlayer: @unchecked Sendable {
     private var currentRate: Float = 1.0
     private var stutterAnchorTime: CMTime?
     private var lastStutterStep: Int = -1
+
+    /// Decoded frame format: half-float RGBA keeps ProRes's 10 bits (and 4444 alpha) instead of
+    /// cutting them to 8-bit BGRA, which banded dark gradients once bloom and feedback stretch
+    /// them. Gamma-encoded; the renderer decodes it in the shader.
+    public static let decodePixelFormat = kCVPixelFormatType_64RGBAHalf
 
     private let pixelBufferLock = OSAllocatedUnfairLock<CVPixelBuffer?>(initialState: nil)
 
@@ -138,7 +143,7 @@ public final class VideoDeckPlayer: @unchecked Sendable {
 
     private static func makeVideoOutput() -> AVPlayerItemVideoOutput {
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: VideoDeckPlayer.decodePixelFormat,
             kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]
         ])

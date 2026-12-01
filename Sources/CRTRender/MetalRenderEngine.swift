@@ -355,9 +355,10 @@ public final class MetalRenderEngine: @unchecked Sendable {
         uniforms.macroY = params.macroY
         uniforms.resolutionX = Float(renderWidth)
         uniforms.resolutionY = Float(renderHeight)
-        uniforms.hasDeckA = texA != nil ? 1 : 0
-        uniforms.hasDeckB = texB != nil ? 1 : 0
-        uniforms.hasOverlay = texOv != nil ? 1 : 0
+        // 0 = no frame, 1 = 8-bit sRGB texture (linear on read), 2 = half float (decoded in shader).
+        uniforms.hasDeckA = texA == nil ? 0 : Self.deckFlag(texA!)
+        uniforms.hasDeckB = texB == nil ? 0 : Self.deckFlag(texB!)
+        uniforms.hasOverlay = texOv == nil ? 0 : Self.deckFlag(texOv!)
 
         guard let cmdBuffer = commandQueue.makeCommandBuffer() else { return }
 
@@ -489,17 +490,24 @@ public final class MetalRenderEngine: @unchecked Sendable {
         return (w, h, bytes)
     }
 
+    private static func deckFlag(_ texture: MTLTexture) -> Int32 {
+        texture.pixelFormat == .rgba16Float ? 2 : 1
+    }
+
+    /// Wraps a decoded video frame as a Metal texture without copying. Half-float frames (10-bit+
+    /// decode, see `VideoDeckPlayer`) become `rgba16Float`; 8-bit BGRA frames `bgra8Unorm_srgb`.
     private func makeZeroCopyTexture(from pixelBuffer: CVPixelBuffer) -> CVMetalTexture? {
         guard let cache = textureCache else { return nil }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
+        let isHalf = CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_64RGBAHalf
         var cvTex: CVMetalTexture?
         let status = CVMetalTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault,
             cache,
             pixelBuffer,
             nil,
-            .bgra8Unorm_srgb,
+            isHalf ? .rgba16Float : .bgra8Unorm_srgb,
             width,
             height,
             0,
