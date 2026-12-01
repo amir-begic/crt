@@ -63,6 +63,24 @@ The Metal preview renders black in snapshots; everything else is captured as dra
 
 Beat sync uses the [Ableton Link](https://github.com/Ableton/link) SDK (© Ableton AG), vendored as a git submodule in `Vendor/link` and licensed under **GPLv2-or-later**. Distributing a CRT build that includes Link requires either releasing CRT under a GPL-compatible licence or a proprietary licence from Ableton (link-devs@ableton.com).
 
+CRT only follows the Link session. It never sends a tempo or beat change, so tap tempo, nudge and manual BPM in CRT can't change Rekordbox's tempo.
+
+### Syncing with Rekordbox
+
+Rekordbox's Link only works in one direction. The Link session has its own BPM, set in Rekordbox's Ableton Link subscreen, and decks follow it. A deck playing at its own tempo doesn't send that tempo to Link. If CRT shows a different BPM from your deck (for example 72 while the deck plays 150), this is why.
+
+1. Use **Performance mode**. Link doesn't sync in Export mode.
+2. Turn on the global **LINK** button.
+3. Set the **Link BPM** in the Ableton Link subscreen to your set's tempo. With a controller connected, the tempo slider can't change the Link BPM; change it in the subscreen, or MIDI-map a button or encoder to it.
+4. Turn on the deck's **LINK** button (it replaces BEAT SYNC while Link is on) for each deck that should play at the Link tempo.
+5. Start CRT with the clock set to **ableton link**. The status under the beat LEDs shows `link N` in orange when CRT is synced with N peers, or `int clock` when it has no peers and is running its internal clock.
+
+Limits on Rekordbox's side: a deck can't follow Link when the BPM is outside its ±100% tempo range, or when DVS is in REL or ABS mode. Users report that Rekordbox sometimes gets a playing deck's downbeat wrong, so CRT's beat LEDs can be correct for the Link session but off from the track. Use CRT's phase nudge to line them up.
+
+**At gigs:** Link has no master, so any Link app on the same network (Ableton Live, a phone app) can change the session tempo, and Rekordbox decks with deck LINK on will follow it. Run the DJ laptop on its own network, or make sure nothing else on it has Link turned on. If Link misbehaves, switch CRT's clock to **tap / audio**; your decks aren't affected either way.
+
+Sources: [rekordbox FAQ: Ableton Link](https://rekordbox.com/en/support/faq/ableton-link), [Pioneer DJ community: Make Ableton Link bidirectional](https://community.pioneerdj.com/hc/en-us/community/posts/22976380697753/comments/22984247507993), [Pioneer DJ forums: Ableton Link sync issues](https://forums.pioneerdj.com/hc/fr/community/posts/9447177736729-Ableton-Link-Sync-Issues).
+
 ## Third-Party Fonts
 
 Both fonts are bundled unmodified in [`Sources/CRTUI/Resources/Fonts`](Sources/CRTUI/Resources/Fonts), each with its licence file, and are registered for the app process only at launch:
