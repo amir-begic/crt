@@ -163,6 +163,10 @@ let package = Package(
             name: "CRTClockTests",
             dependencies: ["CRTClock", "CRTCore"]
         ),
+        .testTarget(
+            name: "CRTUITests",
+            dependencies: ["CRTUI"]
+        ),
     ],
     cxxLanguageStandard: .cxx17
 )

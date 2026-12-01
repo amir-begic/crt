@@ -458,10 +458,14 @@ public struct ControlDeckView: View {
                 state: engine.activePunchIns[fx] != nil ? .lit : .idle,
                 pressure: engine.activePunchIns[fx]
             )
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in engine.setPunchInFX(fx, active: true, velocity: 0.9) }
-                    .onEnded { _ in engine.setPunchInFX(fx, active: false) }
+            // Hold to play. On a Force Touch trackpad, pressing harder raises the strength live,
+            // like the K.O. II's aftertouch; a light click starts at ~0.3.
+            .overlay(
+                PressurePadSurface(
+                    onPress: { strength in engine.setPunchInFX(fx, active: true, velocity: strength) },
+                    onPressure: { strength in engine.setPunchInFX(fx, active: true, velocity: strength) },
+                    onRelease: { engine.setPunchInFX(fx, active: false) }
+                )
             )
             .contextMenu {
                 Menu("assign effect") {
