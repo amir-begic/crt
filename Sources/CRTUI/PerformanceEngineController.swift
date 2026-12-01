@@ -176,8 +176,15 @@ public final class PerformanceEngineController: ObservableObject {
     }
 
     public func syncPresetToBridge() {
-        let copy = preset
-        bridgeLock.withLock { $0.preset = copy }
+        // Hand the previous preset back out of the lock, so it (and its arrays) is released after
+        // the lock is dropped, not while the render thread may be waiting on it.
+        let incoming = preset
+        let outgoing = bridgeLock.withLock { state -> ShowPreset in
+            let previous = state.preset
+            state.preset = incoming
+            return previous
+        }
+        _ = outgoing
     }
 
     /// Applies an in-progress edit (e.g. a slider mid-drag) straight to the render thread's
@@ -502,30 +509,26 @@ public final class PerformanceEngineController: ObservableObject {
         let audioTex = audioEngine.textureBuffer.read()
 
         // 4. Advance smooth Deck A <-> Deck B morph crossfade & evaluate final GPU params
-        let (finalParams, stutterDiv, speedMult) = bridgeLock.withLock { state -> (MasterShaderParams, Double?, Double) in
+        // Under the lock: only advance the crossfade and copy the inputs (a small struct plus
+        // copy-on-write arrays/dictionaries). The evaluation runs after the lock is released, so
+        // main-thread edits never wait on it.
+        let (baseParams, routes, punchIns, speedMult) = bridgeLock.withLock { state in
             let step: Float = 0.08 // ~12 frames smooth transition at 60 Hz
             if abs(state.crossfadeTarget - state.crossfadeCurrent) > 0.002 {
                 state.crossfadeCurrent += (state.crossfadeTarget - state.crossfadeCurrent) * step
             } else {
                 state.crossfadeCurrent = state.crossfadeTarget
             }
-
-            var baseParams = state.preset.shaderParams
-            baseParams.crossfader = state.crossfadeCurrent
-
-            let evaluated = baseParams.evaluated(
-                audio: audio,
-                beat: beat,
-                routes: state.preset.modulationRoutes,
-                activePunchIns: state.activePunchIns
-            )
-
-            // Pressure picks the slice length; with both stutter pads held, the shorter slice wins.
-            let stutter = state.activePunchIns
-                .compactMap { fx, pressure in fx.stutterDivision(pressure: pressure) }
-                .min()
-            return (evaluated, stutter, state.speedMultiplier)
+            var params = state.preset.shaderParams
+            params.crossfader = state.crossfadeCurrent
+            return (params, state.preset.modulationRoutes, state.activePunchIns, state.speedMultiplier)
         }
+
+        let finalParams = baseParams.evaluated(audio: audio, beat: beat, routes: routes, activePunchIns: punchIns)
+        // Pressure picks the slice length; with both stutter pads held, the shorter slice wins.
+        let stutterDiv = punchIns
+            .compactMap { fx, pressure in fx.stutterDivision(pressure: pressure) }
+            .min()
 
         // 5. Sync active ProRes decks to live BPM & sample latest zero-copy IOSurface frames
         deckA.syncToClock(beat: beat, speedMultiplier: speedMult, stutterDivision: stutterDiv)
