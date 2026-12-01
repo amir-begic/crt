@@ -78,6 +78,13 @@ public struct RenderTelemetry: Sendable {
     public var gpuFrameTimeMs: Double = 0.0
     public var renderWidth: Int = 1920
     public var renderHeight: Int = 1080
+
+    public init(fps: Double = 60.0, gpuFrameTimeMs: Double = 0.0, renderWidth: Int = 1920, renderHeight: Int = 1080) {
+        self.fps = fps
+        self.gpuFrameTimeMs = gpuFrameTimeMs
+        self.renderWidth = renderWidth
+        self.renderHeight = renderHeight
+    }
 }
 
 /// Low-latency Metal-backed `NSView` driving either the external HDMI fullscreen projector
