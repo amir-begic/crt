@@ -11,6 +11,17 @@ public enum AudioInputSourceKind: Equatable, Sendable {
     case hardwareInput(deviceName: String?)
 }
 
+/// What the engine is actually capturing right now.
+public enum CaptureTarget: String, Sendable {
+    case none
+    /// Rekordbox's own audio (process tap on its processes).
+    case rekordbox
+    /// Every app's audio: the process-tap fallback while Rekordbox isn't producing audio.
+    case systemMix
+    /// A hardware input (line-in / interface).
+    case lineIn
+}
+
 /// Real-time audio capture engine bridging either a macOS 14.2+ CoreAudio Process Tap
 /// (driverless Rekordbox capture) or a hardware line-in into `AudioAnalyzerDSP` and lock-free TripleBuffers.
 public final class CoreAudioCaptureEngine: @unchecked Sendable {
@@ -32,13 +43,25 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
     private var avEngine: AVAudioEngine?
 
     public private(set) var isRunning: Bool = false
+    public private(set) var captureTarget: CaptureTarget = .none {
+        didSet { if captureTarget != oldValue { onCaptureTargetChange?(captureTarget) } }
+    }
+    /// Called whenever `captureTarget` changes. The engine is driven from the main thread
+    /// (and its process-list listener runs on the main queue), so this is called on main.
+    public var onCaptureTargetChange: ((CaptureTarget) -> Void)?
+    private var processListListener: AudioObjectPropertyListenerBlock?
     public private(set) var statusMessage: String = "Idle"
 
     public init() {
         dsp.onsetHistory = onsetHistory
+        installProcessListListener()
     }
 
     deinit {
+        if let listener = processListListener {
+            var address = Self.processListAddress
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
+        }
         stop()
     }
 
@@ -87,6 +110,39 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
             avEngine = nil
         }
         isRunning = false
+        captureTarget = .none
+    }
+
+    // MARK: - Following Rekordbox (re-tap when it starts or quits)
+
+    private static var processListAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyProcessObjectList,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+
+    /// CoreAudio announces when apps start or stop using audio. If Rekordbox appears while we're
+    /// on the system-mix fallback, re-tap it directly; if it disappears while tapped, fall back
+    /// to the system mix (same as at startup), instead of capturing silence.
+    private func installProcessListListener() {
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.processListChanged()
+        }
+        var address = Self.processListAddress
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener) == noErr {
+            processListListener = listener
+        }
+    }
+
+    private func processListChanged() {
+        guard #available(macOS 14.2, *), activeSource == .rekordboxProcessTap, isRunning else { return }
+        let rekordboxPresent = !findAudioProcessObjects(matchingBundleSubstring: "rekordbox").isEmpty
+        switch captureTarget {
+        case .systemMix where rekordboxPresent, .rekordbox where !rekordboxPresent:
+            start(source: .rekordboxProcessTap)
+        default:
+            break
+        }
     }
 
     // MARK: - macOS 14.2+ CoreAudio Process Tap (Zero Virtual Drivers)
@@ -101,8 +157,9 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
             statusMessage = "Tapped Rekordbox directly (CoreAudio Process Tap)"
         } else {
             tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-            statusMessage = "Tapped System Audio (start Rekordbox & re-tap to isolate)"
+            statusMessage = "Tapped System Audio (switches to Rekordbox when it starts)"
         }
+        let target: CaptureTarget = rekordboxObjects.isEmpty ? .systemMix : .rekordbox
 
         tapDescription.name = "CRT_Rekordbox_Tap"
         tapDescription.isPrivate = true
@@ -170,6 +227,7 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
                 NSLocalizedDescriptionKey: "AudioDeviceStart failed (\(startStatus))"
             ])
         }
+        captureTarget = target
     }
 
     private func handleCoreAudioBufferList(
@@ -236,6 +294,7 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
             try engine.start()
             self.avEngine = engine
             self.isRunning = true
+            self.captureTarget = .lineIn
             self.statusMessage = "Hardware Audio Input (\(Int(format.sampleRate)) Hz)"
         } catch {
             self.statusMessage = "Audio Input failed: \(error.localizedDescription)"

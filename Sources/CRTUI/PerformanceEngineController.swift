@@ -41,6 +41,8 @@ public final class PerformanceEngineController: ObservableObject {
     public let monitor = LiveMonitorModel()
 
     @Published public var audioSourceKind: AudioInputSourceKind = .rekordboxProcessTap
+    /// What audio is actually captured: Rekordbox, the system-mix fallback, or line-in.
+    @Published public private(set) var captureTarget: CaptureTarget = .none
     @Published public var clockSourceKind: ClockSourceKind = .audioTap
     @Published public var midiLearnTargetLabel: String? = nil
 
@@ -102,6 +104,10 @@ public final class PerformanceEngineController: ObservableObject {
             fatalError("CRT requires an Apple Metal 3 GPU: \(error)")
         }
         setupScreenHotPlugObserver()
+        audioEngine.onCaptureTargetChange = { [weak self] target in
+            // The engine is driven from main and its process-list listener runs on .main.
+            MainActor.assumeIsolated { self?.captureTarget = target }
+        }
     }
 
     public func startEngine() {

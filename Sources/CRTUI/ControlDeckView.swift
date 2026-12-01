@@ -63,6 +63,25 @@ public struct ControlDeckView: View {
 
     // MARK: - Transport strip
 
+    /// Input key legend: what is actually being captured.
+    static func inputLabel(_ target: CaptureTarget) -> String {
+        switch target {
+        case .rekordbox: return "in: rkbx"
+        case .systemMix: return "in: mix"
+        case .lineIn: return "in: line"
+        case .none: return "in: off"
+        }
+    }
+
+    static func inputHelp(_ target: CaptureTarget) -> String {
+        switch target {
+        case .rekordbox: return "Capturing Rekordbox's audio. Click for line-in."
+        case .systemMix: return "Rekordbox isn't playing audio yet, so CRT hears every app (notifications too). Switches to Rekordbox automatically when it starts. Click for line-in."
+        case .lineIn: return "Capturing the default audio input. Click for Rekordbox."
+        case .none: return "No audio input. Click to capture Rekordbox."
+        }
+    }
+
     private var transportStrip: some View {
         HStack(spacing: S.s) {
             wordmark
@@ -111,7 +130,7 @@ public struct ControlDeckView: View {
             }
             .fixedSize()
 
-            Button(engine.audioSourceKind == .rekordboxProcessTap ? "in: tap" : "in: line") {
+            Button(Self.inputLabel(engine.captureTarget)) {
                 let next: AudioInputSourceKind = engine.audioSourceKind == .rekordboxProcessTap
                     ? .hardwareInput(deviceName: nil)
                     : .rekordboxProcessTap
@@ -119,6 +138,7 @@ public struct ControlDeckView: View {
             }
             .buttonStyle(KeyButtonStyle())
             .fixedSize()
+            .help(Self.inputHelp(engine.captureTarget))
 
             Spacer(minLength: 0)
 
