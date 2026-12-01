@@ -170,8 +170,10 @@ public final class MetalRenderEngine: @unchecked Sendable {
     private let waveformTexture: MTLTexture
     private let spectrumTexture: MTLTexture
 
-    // Presentable target layers (HDMI fullscreen + MacBook UI preview)
-    private let layerLock = OSAllocatedUnfairLock<(hdmi: CAMetalLayer?, preview: CAMetalLayer?)>(initialState: (nil, nil))
+    // Presentable target layers (HDMI fullscreen + MacBook UI preview). CAMetalLayer isn't
+    // Sendable; the lock only hands the references from the main thread (attach) to the render
+    // thread, which is the only place that calls nextDrawable/present, so unchecked is safe.
+    private let layerLock = OSAllocatedUnfairLock<(hdmi: CAMetalLayer?, preview: CAMetalLayer?)>(uncheckedState: (nil, nil))
     public let telemetryBuffer = TripleBuffer<RenderTelemetry>(initialValue: RenderTelemetry())
 
     private var fpsWindowStart: CFTimeInterval = 0
@@ -238,11 +240,11 @@ public final class MetalRenderEngine: @unchecked Sendable {
     }
 
     public func attachHDMIOutputLayer(_ layer: CAMetalLayer?) {
-        layerLock.withLock { $0.hdmi = layer }
+        layerLock.withLockUnchecked { $0.hdmi = layer }
     }
 
     public func attachPreviewLayer(_ layer: CAMetalLayer?) {
-        layerLock.withLock { $0.preview = layer }
+        layerLock.withLockUnchecked { $0.preview = layer }
     }
 
     public func setRenderResolution(width: Int, height: Int) {
@@ -399,7 +401,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
         }
 
         // Pass 4: Zero-Copy Blit to External HDMI Fullscreen & MacBook Control Preview
-        let targets = layerLock.withLock { $0 }
+        let targets = layerLock.withLockUnchecked { $0 }
 
         if let hdmiLayer = targets.hdmi, let drawable = hdmiLayer.nextDrawable() {
             if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: drawable.texture) {

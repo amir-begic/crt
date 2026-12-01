@@ -88,7 +88,8 @@ public final class EventRingBuffer<Element: Sendable>: @unchecked Sendable {
     /// Drains all queued events into `destination` without allocating if `destination` already has capacity.
     public func drain(into destination: inout [Element]) {
         destination.removeAll(keepingCapacity: true)
-        lock.withLock { s in
+        // Unchecked: the closure runs synchronously under the lock, so the inout capture is safe.
+        lock.withLockUnchecked { s in
             while s.count > 0 {
                 if let item = s.buffer[s.head] {
                     destination.append(item)

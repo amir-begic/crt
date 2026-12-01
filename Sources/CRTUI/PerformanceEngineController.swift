@@ -576,7 +576,7 @@ public final class PerformanceEngineController: ObservableObject {
             for map in mappings where map.kind == .noteOn && map.number == event.number {
                 if let ch = map.channel, ch != event.channel { continue }
                 if case .punchInFX(let fx) = map.action {
-                    bridgeLock.withLock { $0.activePunchIns.removeValue(forKey: fx) }
+                    _ = bridgeLock.withLock { $0.activePunchIns.removeValue(forKey: fx) }
                 }
                 if case .punchInPad(let pad) = map.action {
                     bridgeLock.withLock { state in
