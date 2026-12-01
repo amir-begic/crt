@@ -140,18 +140,44 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
     /// What pad pressure (velocity, then aftertouch while held) does for this effect.
     public var pressureBehaviour: String {
         switch self {
-        case .code:                                   return "pressure → character size"
-        case .beatStutterEighth, .beatStutterSixteenth: return "pressure → colour split"
-        case .blackout:                               return "pressure → none"
-        default:                                      return "pressure → intensity"
+        case .code:                 return "pressure → character size"
+        case .glyph:                return "pressure → glyph size"
+        case .beatStutterEighth:    return "pressure → slice 1/8 → 1/16"
+        case .beatStutterSixteenth: return "pressure → slice 1/16 → 1/32"
+        case .crtOverdrive:         return "pressure → scanlines, curve, bloom"
+        case .vhsGlitch:            return "pressure → how much tears"
+        case .liquidMelt:           return "pressure → warp depth"
+        case .chromaticSplit:       return "pressure → split distance"
+        case .hueFlip:              return "pressure → colour flip blend"
+        case .feedbackTunnel:       return "pressure → tunnel depth & spin"
+        case .zoomPunch:            return "pressure → zoom depth"
+        case .beatStrobe:           return "pressure → flash brightness"
+        case .blackout:             return "pressure → none"
         }
     }
 
-    /// CODE character size for a pad pressure 0...1: glyph pixel size 1...4 at 1080p, in whole
-    /// steps so characters stay crisp (about 320, 160, 107 or 80 characters across).
-    public static func codeCellScale(pressure: Float) -> Float {
+    private static func step(_ pressure: Float, _ steps: [Float]) -> Float {
         let p = min(max(pressure, 0), 1)
-        return Float(1 + min(3, Int(p * 4)))
+        return steps[min(steps.count - 1, Int(p * Float(steps.count)))]
+    }
+
+    /// CODE character size for a pad pressure 0...1: glyph pixel size at 1080p, in whole steps so
+    /// characters stay crisp. About 320, 160, 80, 46, 29 or 20 characters across.
+    public static let codeCellScales: [Float] = [1, 2, 4, 7, 11, 16]
+    public static func codeCellScale(pressure: Float) -> Float { step(pressure, codeCellScales) }
+
+    /// GLYPH glyph size for a pad pressure 0...1 (glyph pixel size at 1080p, whole steps).
+    public static let glyphCellScales: [Float] = [1, 2, 3, 5, 8]
+    public static func glyphCellScale(pressure: Float) -> Float { step(pressure, glyphCellScales) }
+
+    /// Stutter slice length in beats for a pad pressure: a hard press halves it.
+    public func stutterDivision(pressure: Float) -> Double? {
+        let hard = pressure >= 0.66
+        switch self {
+        case .beatStutterEighth:    return hard ? 0.25 : 0.5     // 1/8 → 1/16 note
+        case .beatStutterSixteenth: return hard ? 0.125 : 0.25   // 1/16 → 1/32 note
+        default:                    return nil
+        }
     }
 
     /// Default Group C pad layout (pad index 0...11 = K.O. II keys 1...ENT order used by the app).
@@ -247,7 +273,8 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
     public var chromaticAberration: Float = 0.004
     public var glyphAmount: Float = 0.0          // GLYPH punch-in: 0 = off, 1 = full glyph field
     public var codeAmount: Float = 0.0           // CODE punch-in: 0 = off, 1 = full ASCII art
-    public var codeCellScale: Float = 2.0        // CODE glyph pixel size at 1080p (1 = finest ... 4 = chunkiest)
+    public var codeCellScale: Float = 2.0        // CODE glyph pixel size at 1080p (1 = finest ... 16 = huge)
+    public var glyphCellScale: Float = 2.0       // GLYPH glyph pixel size at 1080p (1 ... 8)
     public var strobeIntensity: Float = 0.0
     public var hueFlipAmount: Float = 0.0        // HUE FLIP punch-in: complementary colours, same luminance
     public var zoomPunch: Float = 0.0
@@ -306,7 +333,9 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
                 let pulse = BeatMath.beatPulse(beatPosition: beat.beatPosition, division: 0.5, sharpness: 6.0)
                 out.strobeIntensity = max(out.strobeIntensity, pulse * v)
             case .glyph:
-                out.glyphAmount = max(out.glyphAmount, v)
+                // Pressure sets glyph size, like Code.
+                out.glyphAmount = 1.0
+                out.glyphCellScale = PunchInFXKind.glyphCellScale(pressure: v)
             case .code:
                 // Pressure sets character size: light = fine detail, hard = big chunky characters.
                 out.codeAmount = 1.0
@@ -428,6 +457,7 @@ extension MasterShaderParams {
         glyphAmount = read(.glyphAmount, glyphAmount)
         codeAmount = read(.codeAmount, codeAmount)
         codeCellScale = read(.codeCellScale, codeCellScale)
+        glyphCellScale = read(.glyphCellScale, glyphCellScale)
         strobeIntensity = read(.strobeIntensity, strobeIntensity)
         hueFlipAmount = read(.hueFlipAmount, hueFlipAmount)
         zoomPunch = read(.zoomPunch, zoomPunch)

@@ -71,13 +71,33 @@ import Testing
 
         let boosted = base.evaluated(audio: audio, beat: .initial, routes: routes, activePunchIns: [.code: 0.8])
         #expect(abs(boosted.crtIntensity - 0.7) < 0.001)
-        // Code is a full replacement; pad pressure sets the character size instead (0.8 -> size 4).
+        // Code is a full replacement; pad pressure sets the character size instead (0.8 -> size 11).
         #expect(abs(boosted.codeAmount - 1.0) < 0.001)
-        #expect(boosted.codeCellScale == 4.0)
+        #expect(boosted.codeCellScale == 11.0)
 
         // Blackout punch-in forces master dimmer to 0 regardless of modulation
         let blackout = base.evaluated(audio: audio, beat: .initial, routes: routes, activePunchIns: [.blackout: 1.0])
         #expect(abs(blackout.masterDimmer) < 0.0001)
+    }
+
+    @Test func punchInPressureBehaviours() {
+        // Code: six whole-pixel sizes up to 16 (≈ 20 characters across at 1080p).
+        #expect(PunchInFXKind.codeCellScale(pressure: 0) == 1)
+        #expect(PunchInFXKind.codeCellScale(pressure: 0.3) == 2)
+        #expect(PunchInFXKind.codeCellScale(pressure: 1) == 16)
+        // Glyph: sizes 1...8.
+        #expect(PunchInFXKind.glyphCellScale(pressure: 0.3) == 2)
+        #expect(PunchInFXKind.glyphCellScale(pressure: 1) == 8)
+        let glyph = MasterShaderParams().evaluated(audio: .zero, beat: .initial, routes: [], activePunchIns: [.glyph: 1])
+        #expect(glyph.glyphAmount == 1 && glyph.glyphCellScale == 8)
+        // Stutter: a hard press halves the slice.
+        #expect(PunchInFXKind.beatStutterEighth.stutterDivision(pressure: 0.3) == 0.5)
+        #expect(PunchInFXKind.beatStutterEighth.stutterDivision(pressure: 0.9) == 0.25)
+        #expect(PunchInFXKind.beatStutterSixteenth.stutterDivision(pressure: 0.3) == 0.25)
+        #expect(PunchInFXKind.beatStutterSixteenth.stutterDivision(pressure: 0.9) == 0.125)
+        #expect(PunchInFXKind.code.stutterDivision(pressure: 1) == nil)
+        // Every effect describes its pressure behaviour (shown in Settings).
+        #expect(PunchInFXKind.allCases.allSatisfy { $0.pressureBehaviour.hasPrefix("pressure → ") })
     }
 
     @Test func showPresetJSONRoundTrip() throws {

@@ -167,6 +167,10 @@ let package = Package(
             name: "CRTUITests",
             dependencies: ["CRTUI"]
         ),
+        .testTarget(
+            name: "CRTRenderTests",
+            dependencies: ["CRTRender", "CRTCore"]
+        ),
     ],
     cxxLanguageStandard: .cxx17
 )

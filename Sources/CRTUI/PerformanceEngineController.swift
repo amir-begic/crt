@@ -520,14 +520,10 @@ public final class PerformanceEngineController: ObservableObject {
                 activePunchIns: state.activePunchIns
             )
 
-            let stutter: Double?
-            if state.activePunchIns[.beatStutterSixteenth] != nil {
-                stutter = 0.25
-            } else if state.activePunchIns[.beatStutterEighth] != nil {
-                stutter = 0.5
-            } else {
-                stutter = nil
-            }
+            // Pressure picks the slice length; with both stutter pads held, the shorter slice wins.
+            let stutter = state.activePunchIns
+                .compactMap { fx, pressure in fx.stutterDivision(pressure: pressure) }
+                .min()
             return (evaluated, stutter, state.speedMultiplier)
         }
 

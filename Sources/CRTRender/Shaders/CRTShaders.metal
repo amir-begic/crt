@@ -64,7 +64,7 @@ struct FrameUniforms {
     int   hasDeckA;
     int   hasDeckB;
     int   hasOverlay;
-    int   _pad0;
+    float glyphCellScale;   // was _pad0; same size and position as the Swift struct
 };
 
 struct VertexOut {
@@ -561,7 +561,8 @@ static inline float3 glyphField(
     float2 fragPx, constant FrameUniforms& u, texture2d<float> sceneTex, sampler s
 ) {
     float2 res = float2(u.resolutionX, u.resolutionY);
-    float scale = max(1.0, floor(res.y / 540.0));        // glyph pixel size: 2 at 1080p
+    // Glyph pixel size from pad pressure (1...8 at 1080p, scaled with resolution, whole pixels).
+    float scale = max(1.0, round(max(u.glyphCellScale, 1.0) * res.y / 1080.0));
     float2 cellPx = float2(6.0, 8.0) * scale;            // 5x6 glyph + 1 px gap + 2 px leading
     float step16 = floor(u.beatPosition * 4.0);
     float2 gridCell = floor(fragPx / cellPx);

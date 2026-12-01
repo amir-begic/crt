@@ -69,7 +69,8 @@ public struct MetalFrameUniforms {
     public var hasDeckA: Int32 = 0
     public var hasDeckB: Int32 = 0
     public var hasOverlay: Int32 = 0
-    public var _pad0: Int32 = 0
+    /// GLYPH glyph pixel size at 1080p (took the old `_pad0` slot, so the layout is unchanged).
+    public var glyphCellScale: Float = 2
 
     public init() {}
 }
@@ -345,6 +346,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
         uniforms.glyphAmount = params.glyphAmount
         uniforms.codeAmount = params.codeAmount
         uniforms.codeCellScale = params.codeCellScale
+        uniforms.glyphCellScale = params.glyphCellScale
         uniforms.strobeIntensity = params.strobeIntensity
         uniforms.hueFlipAmount = params.hueFlipAmount
         uniforms.zoomPunch = params.zoomPunch
@@ -466,6 +468,25 @@ public final class MetalRenderEngine: @unchecked Sendable {
         outDesc.storageMode = .private
         outDesc.usage = [.renderTarget, .shaderRead]
         self.masterOutputTexture = device.makeTexture(descriptor: outDesc)!
+    }
+
+    /// Test-only: copies the last rendered frame (8-bit BGRA, sRGB-encoded) into memory. Runs on
+    /// the render command queue, so it waits for frames already submitted.
+    func readMasterOutputForTesting() -> (width: Int, height: Int, bgra: [UInt8])? {
+        let w = masterOutputTexture.width, h = masterOutputTexture.height
+        let bytesPerRow = w * 4
+        guard let buffer = device.makeBuffer(length: bytesPerRow * h, options: .storageModeShared),
+              let cmd = commandQueue.makeCommandBuffer(),
+              let blit = cmd.makeBlitCommandEncoder() else { return nil }
+        blit.copy(from: masterOutputTexture, sourceSlice: 0, sourceLevel: 0,
+                  sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: w, height: h, depth: 1),
+                  to: buffer, destinationOffset: 0, destinationBytesPerRow: bytesPerRow,
+                  destinationBytesPerImage: bytesPerRow * h)
+        blit.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        let bytes = Array(UnsafeBufferPointer(start: buffer.contents().assumingMemoryBound(to: UInt8.self), count: bytesPerRow * h))
+        return (w, h, bytes)
     }
 
     private func makeZeroCopyTexture(from pixelBuffer: CVPixelBuffer) -> CVMetalTexture? {
