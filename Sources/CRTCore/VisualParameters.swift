@@ -80,6 +80,9 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
     case beatStutterEighth    = 5
     case beatStutterSixteenth = 6
     case blackout             = 11
+    case tile                 = 13  // the screen as a grid of copies shifting on the beat
+    case slitScan             = 14  // each row from a slightly earlier moment
+    case typeFlash            = 15  // words from Settings, one per beat
 
     public var shortLabel: String {
         switch self {
@@ -96,6 +99,9 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
         case .feedbackTunnel:       return "TUNNEL"
         case .zoomPunch:            return "ZOOM"
         case .blackout:             return "BLACKOUT"
+        case .tile:                 return "TILE"
+        case .slitScan:             return "SLIT"
+        case .typeFlash:            return "TYPE"
         }
     }
 
@@ -115,6 +121,9 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
         case .feedbackTunnel:       return "Feedback tunnel"
         case .zoomPunch:            return "Zoom punch"
         case .blackout:             return "Blackout"
+        case .tile:                 return "Tile"
+        case .slitScan:             return "Slit-scan"
+        case .typeFlash:            return "Type flash"
         }
     }
 
@@ -134,6 +143,9 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
         case .feedbackTunnel:       return "Zooming, rotating feedback trails"
         case .zoomPunch:            return "Punch the image in"
         case .blackout:             return "Master output to black"
+        case .tile:                 return "The screen as a grid of copies, shifting on the beat"
+        case .slitScan:             return "Each row shows a slightly earlier moment; motion bends and melts"
+        case .typeFlash:            return "Your words (Settings) slam in, one per beat"
         }
     }
 
@@ -153,7 +165,25 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
         case .zoomPunch:            return "pressure → zoom depth"
         case .beatStrobe:           return "pressure → flash brightness"
         case .blackout:             return "pressure → none"
+        case .tile:                 return "pressure → number of tiles"
+        case .slitScan:             return "pressure → how far back in time"
+        case .typeFlash:            return "pressure → text size"
         }
+    }
+
+    /// TILE copies per side for a pad pressure (2×2 ... 8×8).
+    public static let tileCounts: [Float] = [2, 3, 4, 6, 8]
+    public static func tileCount(pressure: Float) -> Float { step(pressure, tileCounts) }
+
+    /// SLIT-SCAN delay at the bottom row, in frames (the top row is live): 6 ... 47 frames,
+    /// up to ~0.8 s at 60 fps. Limited by the renderer's frame history.
+    public static func slitScanDepth(pressure: Float) -> Float {
+        6 + 41 * min(max(pressure, 0), 1)
+    }
+
+    /// TYPE FLASH word width as a fraction of the screen width.
+    public static func typeFlashSize(pressure: Float) -> Float {
+        0.35 + 0.6 * min(max(pressure, 0), 1)
     }
 
     private static func step(_ pressure: Float, _ steps: [Float]) -> Float {
@@ -275,6 +305,10 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
     public var codeAmount: Float = 0.0           // CODE punch-in: 0 = off, 1 = full ASCII art
     public var codeCellScale: Float = 2.0        // CODE glyph pixel size at 1080p (1 = finest ... 16 = huge)
     public var glyphCellScale: Float = 2.0       // GLYPH glyph pixel size at 1080p (1 ... 8)
+    public var tileCount: Float = 1.0            // TILE copies per side (1 = off)
+    public var slitScanDepth: Float = 0.0        // SLIT-SCAN bottom-row delay in frames (0 = off)
+    public var typeFlashAmount: Float = 0.0      // TYPE FLASH on/off
+    public var typeFlashSize: Float = 0.6        // TYPE FLASH word width / screen width
     public var strobeIntensity: Float = 0.0
     public var hueFlipAmount: Float = 0.0        // HUE FLIP punch-in: complementary colours, same luminance
     public var zoomPunch: Float = 0.0
@@ -355,6 +389,13 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
                 out.zoomPunch = min(0.45, out.zoomPunch + 0.24 * v)
             case .blackout:
                 out.masterDimmer = 0.0
+            case .tile:
+                out.tileCount = max(out.tileCount, PunchInFXKind.tileCount(pressure: v))
+            case .slitScan:
+                out.slitScanDepth = max(out.slitScanDepth, PunchInFXKind.slitScanDepth(pressure: v))
+            case .typeFlash:
+                out.typeFlashAmount = 1.0
+                out.typeFlashSize = PunchInFXKind.typeFlashSize(pressure: v)
             }
         }
 
@@ -458,6 +499,10 @@ extension MasterShaderParams {
         codeAmount = read(.codeAmount, codeAmount)
         codeCellScale = read(.codeCellScale, codeCellScale)
         glyphCellScale = read(.glyphCellScale, glyphCellScale)
+        tileCount = read(.tileCount, tileCount)
+        slitScanDepth = read(.slitScanDepth, slitScanDepth)
+        typeFlashAmount = read(.typeFlashAmount, typeFlashAmount)
+        typeFlashSize = read(.typeFlashSize, typeFlashSize)
         strobeIntensity = read(.strobeIntensity, strobeIntensity)
         hueFlipAmount = read(.hueFlipAmount, hueFlipAmount)
         zoomPunch = read(.zoomPunch, zoomPunch)

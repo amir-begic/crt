@@ -112,14 +112,17 @@ Sources: [rekordbox FAQ: Ableton Link](https://rekordbox.com/en/support/faq/able
 
 ## Punch-In Pads
 
-The 12 K.O. II Group C pads are momentary punch-ins: hold a pad to engage its effect, release to drop it. Each pad can hold any effect from a 13-effect library. Assign them in **Settings (⌘,)**, from the **assign** key in the pads panel, or by right-clicking a pad. Assignments are saved with the show preset, and MIDI keeps working because the K.O. II triggers pad slots (notes 60–71), not fixed effects.
+The 12 K.O. II Group C pads are momentary punch-ins: hold a pad to engage its effect, release to drop it. Each pad can hold any effect from a 16-effect library. Assign them in **Settings (⌘,)**, from the **assign** key in the pads panel, or by right-clicking a pad. Assignments are saved with the show preset, and MIDI keeps working because the K.O. II triggers pad slots (notes 60–71), not fixed effects.
 
-Pad pressure shapes the effect: velocity on the hit, then aftertouch while held if the K.O. II sends it. Most effects map pressure to intensity; Code maps it to character size. Pad velocity is off by default on the K.O. II: see the [setup guide](Docs/KO2_SETUP.md).
+Pad pressure shapes the effect: velocity on the hit, then aftertouch while held if the K.O. II sends it. Without the K.O. II, hold a pad in the pad mirror on a Force Touch trackpad and press harder. Each effect uses pressure in its own way (Settings shows it per pad): sizes for Code, Glyph, Tile and Type flash, slice length for the stutters, time depth for Slit-scan, and amount for the rest. Pad velocity is off by default on the K.O. II: see the [setup guide](Docs/KO2_SETUP.md).
 
-Two of the effects turn the frame into text:
+Some of the effects in more detail:
 
-- **Code:** the image redrawn as ASCII art. Each character cell picks the printable ASCII character whose shape best matches that patch of the image, so edges become `/`, `|`, `_` and `(` and the picture stays recognisable. Pressure sets the character size, from about 320 characters across (light touch) to about 80 (hard press) at 1080p.
-- **Glyph:** a glitchy glyph field in the image's colours; rows slip sideways on the beat and cells corrupt on snares.
+- **Code:** the image redrawn as ASCII art. Each character cell picks the printable ASCII character whose shape best matches that patch of the image, so edges become `/`, `|`, `_` and `(` and the picture stays recognisable. Pressure sets the character size, from about 320 characters across (light touch) to about 20 huge ones (hard press) at 1080p.
+- **Glyph:** a glitchy glyph field in the image's colours; rows slip sideways on the beat and cells corrupt on snares. Pressure sets the glyph size.
+- **Tile:** the screen as a grid of copies (2×2 to 8×8 with pressure) with thin gaps; odd rows and columns slide half a tile on alternate beats, and a few tiles mirror each bar.
+- **Slit-scan:** each row of the picture comes from a slightly earlier moment (the top is live), so motion bends and melts. Pressure sets how far back the bottom reaches, up to about 0.8 s.
+- **Type flash:** words slam in one per beat, in the Doto dot-matrix face with hot-pink and cyan offset copies. Type the words in **Settings (⌘,)** (comma-separated, up to 16; saved with the show preset). Pressure sets the text size.
 
 ## Third-Party Fonts
 

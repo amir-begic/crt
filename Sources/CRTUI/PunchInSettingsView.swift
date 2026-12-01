@@ -18,6 +18,8 @@ public struct PunchInSettingsView: View {
         (9, "."), (10, "0"), (11, "ent")
     ]
 
+    @State private var typeWordsText = ""
+
     public init(engine: PerformanceEngineController) {
         self.engine = engine
     }
@@ -51,7 +53,24 @@ public struct PunchInSettingsView: View {
                     .foregroundStyle(P.inkTertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            FaceplatePanel(index: "02", title: "type flash · words", accessory: { EmptyView() }) {
+                Text("the type flash punch-in shows these one per beat. separate with commas.")
+                    .font(T.legend)
+                    .foregroundStyle(P.inkTertiary)
+                TextField("louder, again, crt", text: $typeWordsText)
+                    .textFieldStyle(.plain)
+                    .font(T.body)
+                    .padding(S.s)
+                    .background(P.display, in: RoundedRectangle(cornerRadius: CRTTheme.Radius.display))
+                    .onSubmit { engine.setTypeFlashWords(fromText: typeWordsText) }
+                    .onChange(of: typeWordsText) { _, text in engine.setTypeFlashWords(fromText: text) }
+                Text("up to 16 words · saved with the show preset")
+                    .font(T.legend)
+                    .foregroundStyle(P.inkTertiary)
+            }
         }
+        .onAppear { typeWordsText = engine.preset.typeFlashWords.joined(separator: ", ") }
         .padding(S.m)
         .frame(width: 660)
         .background(ChassisBackground().ignoresSafeArea())

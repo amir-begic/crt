@@ -23,12 +23,12 @@ So your pads trigger visuals in `crt` without firing internal drum samples:
 | :--- | :--- | :--- |
 | **Group A** (12 Pads) | **Latch** (Optional Beat Quantize) | Instant switch to Video Clip `1–12` via active Morph Transition |
 | **Group B** (12 Pads) | **Toggle / Momentary** | Layer ProRes 4444 alpha overlays, logos, & procedural oscilloscopes |
-| **Group C** (12 Pads) | **Momentary Punch-In FX** | Hold to engage the effect assigned to the pad. Default: CRT Overdrive, VHS Tear, Glyph, Beat Strobe, Code (ASCII art), 1/8 and 1/16 Stutter, RGB Split, Hue Flip, Tunnel, Zoom, Blackout. Reassign any pad from the 13-effect library in **Settings (⌘,)** or the pad's right-click menu. |
+| **Group C** (12 Pads) | **Momentary Punch-In FX** | Hold to engage the effect assigned to the pad. Default: CRT Overdrive, VHS Tear, Glyph, Beat Strobe, Code (ASCII art), 1/8 and 1/16 Stutter, RGB Split, Hue Flip, Tunnel, Zoom, Blackout. Reassign any pad from the 16-effect library (adds Tile, Slit-scan and Type flash) in **Settings (⌘,)** or the pad's right-click menu. |
 | **Group D** (12 Pads) | **Macros & Scenes** | Tap Tempo, Phase Nudge ±, Morph Mode Cycle, Auto-Energy Toggle, Instant Scene Recall |
 
 ## 3. Expression, Fader & Knobs Reality Check
 
-- **Pad Pressure:** Punch-in pads respond to **pad velocity**, and to **aftertouch** while held if your firmware sends it. Most effects map pressure to intensity; **Code** maps it to character size (light touch = fine detail, hard press = big chunky characters). Settings (⌘,) shows what pressure does on each pad.
+- **Pad Pressure:** Punch-in pads respond to **pad velocity**, and to **aftertouch** while held if your firmware sends it. Each effect uses pressure in its own way: **Code**, **Glyph**, **Tile** and **Type flash** change size (light touch = fine, hard press = big), the **stutters** halve their slice on a hard press, **Slit-scan** reaches further back in time, and the rest scale their amount. Settings (⌘,) shows what pressure does on each pad.
   - **Turn pad velocity on:** it is **off by default** on the K.O. II, which then sends a fixed velocity. Press **SHIFT + ERASE** to open system settings, type **301** (`pad vel hi`, soft touch) or **302** (`pad vel lo`, vigorous playing), then **ENTER**.
   - **Aftertouch:** the official guide doesn't say whether the pads send it. Hold a pad with the Control Deck's **MIDI log** open: `POLY AT` lines (per pad) or `CHAN AT` lines (all held pads) mean pressure follows you live while the pad is held.
 - **FX Knobs (OS 2.5+):** `CC 12` (FX Knob X) and `CC 13` (FX Knob Y) map directly to Master FX Macro X & Y in `crt`.

@@ -96,6 +96,16 @@ import Testing
         #expect(PunchInFXKind.beatStutterSixteenth.stutterDivision(pressure: 0.3) == 0.25)
         #expect(PunchInFXKind.beatStutterSixteenth.stutterDivision(pressure: 0.9) == 0.125)
         #expect(PunchInFXKind.code.stutterDivision(pressure: 1) == nil)
+        // Tile: 2×2 ... 8×8. Slit-scan: 6 ... 47 frames. Type flash: 35% ... 95% of the width.
+        #expect(PunchInFXKind.tileCount(pressure: 0) == 2)
+        #expect(PunchInFXKind.tileCount(pressure: 1) == 8)
+        #expect(PunchInFXKind.slitScanDepth(pressure: 0) == 6)
+        #expect(PunchInFXKind.slitScanDepth(pressure: 1) == 47)
+        #expect(abs(PunchInFXKind.typeFlashSize(pressure: 1) - 0.95) < 1e-6)
+        let both = MasterShaderParams().evaluated(audio: .zero, beat: .initial, routes: [],
+                                                  activePunchIns: [.tile: 0.5, .slitScan: 0.5, .typeFlash: 0.5])
+        #expect(both.tileCount == 4 && both.slitScanDepth > 6 && both.typeFlashAmount == 1)
+        #expect(MasterShaderParams().tileCount == 1 && MasterShaderParams().slitScanDepth == 0)
         // Every effect describes its pressure behaviour (shown in Settings).
         #expect(PunchInFXKind.allCases.allSatisfy { $0.pressureBehaviour.hasPrefix("pressure → ") })
     }
@@ -110,6 +120,10 @@ import Testing
             .appendingPathComponent("test_set.\(ShowPreset.fileExtension)")
         try preset.save(to: tmpURL)
         defer { try? FileManager.default.removeItem(at: tmpURL) }
+
+        // Presets saved before TYPE FLASH existed still load, with the default words.
+        let legacy = try JSONDecoder().decode(ShowPreset.self, from: Data(#"{"name":"old set"}"#.utf8))
+        #expect(legacy.name == "old set" && legacy.typeFlashWords == ShowPreset.defaultTypeFlashWords)
 
         let loaded = try ShowPreset.load(from: tmpURL)
         #expect(loaded.name == preset.name)

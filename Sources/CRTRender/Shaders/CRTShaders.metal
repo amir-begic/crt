@@ -65,6 +65,15 @@ struct FrameUniforms {
     int   hasDeckB;
     int   hasOverlay;
     float glyphCellScale;   // was _pad0; same size and position as the Swift struct
+
+    float tileCount;        // TILE copies per side (1 = off)
+    float slitScanDepth;    // SLIT-SCAN bottom-row delay in frames (0 = off)
+    int   historyNewest;    // frame-history slice written this frame
+    int   historyFilled;    // how many history slices hold frames
+    int   historyCapacity;
+    float typeFlashAmount;  // TYPE FLASH on/off
+    float typeFlashSize;    // word width / screen width
+    int   typeWordCount;    // slices in the word atlas (0 = none)
 };
 
 struct VertexOut {
@@ -690,10 +699,73 @@ static inline float3 asciiCode(
     return mix(float3(1.0), hue, 0.75) * brightness;
 }
 
+// MARK: - Frame history + scene punch-ins (TILE, SLIT-SCAN), before the master FX stack
+
+// Copies the scene into one slice of the downscaled frame history (for SLIT-SCAN).
+fragment float4 history_copy_fragment(
+    VertexOut in [[stage_in]],
+    texture2d<float> sceneTex [[texture(0)]]
+) {
+    constexpr sampler linSamp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    return float4(sceneTex.sample(linSamp, in.uv).rgb, 1.0);
+}
+
+// Reshapes the scene before the master FX, so CODE, GLYPH, RGB split etc. act on the result.
+// TILE: the image repeats as an n×n grid; on alternate beats odd rows slide half a tile sideways
+// and odd columns half a tile down, a few tiles mirror per bar, with thin dark gaps.
+// SLIT-SCAN: each row comes from a slightly earlier frame (top live, bottom oldest), so motion
+// bends and melts.
+fragment float4 punch_prefx_fragment(
+    VertexOut in [[stage_in]],
+    constant FrameUniforms& u [[buffer(0)]],
+    texture2d<float> sceneTex [[texture(0)]],
+    texture2d_array<float> history [[texture(1)]]
+) {
+    constexpr sampler linSamp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    float2 uv = in.uv;
+    float gap = 1.0;
+
+    if (u.tileCount > 1.01) {
+        float n = u.tileCount;
+        float beat = floor(max(u.beatPosition, 0.0));
+        float2 g = uv * n;
+        float rowOdd = fmod(floor(g.y), 2.0);
+        g.x += rowOdd * 0.5 * fmod(beat, 2.0);
+        float colOdd = fmod(floor(g.x), 2.0);
+        g.y += colOdd * 0.5 * fmod(floor(beat / 2.0), 2.0);
+        float2 cell = floor(g);
+        float2 local = fract(g);
+        if (hash12(cell + floor(beat / 4.0) * 17.0) > 0.8) {
+            local.x = 1.0 - local.x;
+        }
+        float2 tilePx = float2(u.resolutionX, u.resolutionY) / n;
+        float2 edge = min(local, 1.0 - local) * tilePx;
+        gap = smoothstep(0.5, 1.5, min(edge.x, edge.y)) * 0.92 + 0.08;
+        uv = local;
+    }
+
+    float3 col = sceneTex.sample(linSamp, uv).rgb;
+
+    if (u.slitScanDepth > 0.5 && u.historyFilled > 1 && u.historyCapacity > 0) {
+        float delay = min(in.uv.y * u.slitScanDepth, float(u.historyFilled - 1));
+        float d0 = floor(delay);
+        int cap = u.historyCapacity;
+        int i0 = (u.historyNewest - int(d0) + cap * 4) % cap;
+        int i1 = (i0 - 1 + cap) % cap;
+        float3 past = mix(history.sample(linSamp, uv, uint(i0)).rgb,
+                          history.sample(linSamp, uv, uint(i1)).rgb, delay - d0);
+        // Keep the sharp full-resolution frame for the live rows at the top.
+        col = mix(col, past, saturate(delay));
+    }
+
+    return float4(col * gap, 1.0);
+}
+
 fragment float4 master_fx_fragment(
     VertexOut in [[stage_in]],
     constant FrameUniforms& u [[buffer(0)]],
-    texture2d<float> sceneTex [[texture(0)]]
+    texture2d<float> sceneTex [[texture(0)]],
+    texture2d_array<float> typeAtlas [[texture(1)]]
 ) {
     constexpr sampler linSamp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
@@ -754,6 +826,28 @@ fragment float4 master_fx_fragment(
     }
     if (u.codeAmount > 0.001) {
         col = mix(col, asciiCode(in.position.xy, u, sceneTex, linSamp), u.codeAmount);
+    }
+
+    // 7c. TYPE FLASH: one word per beat from the atlas, slamming in big and snapping to size,
+    //     jittering on 16ths, with hot-pink / cyan offset copies behind it.
+    if (u.typeFlashAmount > 0.001 && u.typeWordCount > 0) {
+        float beat = max(u.beatPosition, 0.0);
+        uint word = uint(floor(beat)) % uint(u.typeWordCount);
+        float slam = 1.0 + 0.35 * exp(-fract(beat) * 10.0);
+        float2 res = float2(u.resolutionX, u.resolutionY);
+        float2 size = float2(u.typeFlashSize * res.x * slam, 0.0);
+        size.y = size.x * 0.25;   // atlas slices are 4:1
+        float2 jitter = (hash22(float2(floor(beat * 4.0), 7.0)) - 0.5) * res.y * 0.012;
+        float2 tuv = (in.position.xy - (res * 0.5 - size * 0.5 + jitter)) / size;
+        if (all(tuv >= 0.0) && all(tuv <= 1.0)) {
+            float2 off = float2(0.006, 0.0);
+            float a = typeAtlas.sample(linSamp, tuv, word).r;
+            float ap = typeAtlas.sample(linSamp, tuv + off, word).r;
+            float ac = typeAtlas.sample(linSamp, tuv - off, word).r;
+            col = mix(col, srgbToLinear(float3(1.0, 0.122, 0.557)) * 1.2, ap * 0.9 * u.typeFlashAmount);
+            col = mix(col, srgbToLinear(float3(0.094, 0.906, 1.0)) * 1.2, ac * 0.9 * u.typeFlashAmount);
+            col = mix(col, float3(1.3), a * u.typeFlashAmount);
+        }
     }
 
     // 8. Analog CRT Scanlines, RGB Aperture Grille, Hum Bar & Vignette

@@ -171,6 +171,9 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
     public var midiMappings: [MIDIMapping]
     /// Which punch-in effect each Group C pad (0...11) triggers. Swappable in Settings.
     public var punchInPads: [PunchInFXKind]
+    /// Words for the TYPE FLASH punch-in, shown one per beat. Edited in Settings.
+    public var typeFlashWords: [String] = ShowPreset.defaultTypeFlashWords
+    public static let defaultTypeFlashWords = ["crt", "louder", "again"]
 
     public init(
         id: UUID = UUID(),
@@ -303,6 +306,7 @@ extension ShowPreset {
         modulationRoutes = read(.modulationRoutes, modulationRoutes)
         midiMappings = read(.midiMappings, midiMappings)
         punchInPads = read(.punchInPads, punchInPads)
+        typeFlashWords = read(.typeFlashWords, typeFlashWords)
         if punchInPads.count != 12 {
             punchInPads = (0..<12).map { punchInFX(forPad: $0) }
         }

@@ -178,6 +178,19 @@ public final class PerformanceEngineController: ObservableObject {
     public func syncPresetToBridge() {
         let copy = preset
         bridgeLock.withLock { $0.preset = copy }
+        if copy.typeFlashWords != appliedTypeFlashWords {
+            appliedTypeFlashWords = copy.typeFlashWords
+            renderEngine.setTypeFlashWords(copy.typeFlashWords, font: FontFace.dotoCTFont(weight: 900))
+        }
+    }
+
+    /// Words currently in the renderer's TYPE FLASH atlas (rebuilt only when they change).
+    private var appliedTypeFlashWords: [String]?
+
+    /// Sets the TYPE FLASH words from comma-separated text, e.g. "louder, again, crt".
+    public func setTypeFlashWords(fromText text: String) {
+        let words = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        commitPresetEdit { $0.typeFlashWords = words }
     }
 
     /// Applies an in-progress edit (e.g. a slider mid-drag) straight to the render thread's
