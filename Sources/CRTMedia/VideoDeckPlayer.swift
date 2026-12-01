@@ -66,7 +66,12 @@ public final class VideoDeckPlayer: @unchecked Sendable {
 
     private let player = AVQueuePlayer()
     private var looper: AVPlayerLooper?
-    private var videoOutput: AVPlayerItemVideoOutput?
+    /// One video output per looping replica. `AVPlayerLooper` plays *copies* of the template
+    /// item, so an output attached to the template never receives frames; each replica needs
+    /// its own. Only the replica currently playing produces new pixel buffers.
+    private let videoOutputs = OSAllocatedUnfairLock<[AVPlayerItemVideoOutput]>(initialState: [])
+    /// Watches the current looper until its replicas exist.
+    private var looperStatusObservation: NSKeyValueObservation?
     private var currentSlot: MediaSlot?
 
     private var lastValidPixelBuffer: CVPixelBuffer?
@@ -101,32 +106,53 @@ public final class VideoDeckPlayer: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: path) else { return }
 
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let item = AVPlayerItem(asset: asset)
-
-        let attrs: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-        ]
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
-        output.suppressesPlayerRendering = true
-        item.add(output)
+        let template = AVPlayerItem(asset: asset)
 
         player.pause()
         looper?.disableLooping()
         player.removeAllItems()
 
-        self.videoOutput = output
-        self.looper = AVPlayerLooper(player: player, templateItem: item)
+        videoOutputs.withLock { $0 = [] }
+        let newLooper = AVPlayerLooper(player: player, templateItem: template)
+        self.looper = newLooper
+        // The looper creates its replicas asynchronously; attach an output to each once it's ready.
+        looperStatusObservation = newLooper.observe(\.status, options: [.initial, .new]) { [weak self] looper, _ in
+            // Ignore a late callback from a looper that a newer load() has already replaced.
+            guard looper.status == .ready, let self, looper === self.looper else { return }
+            self.attachVideoOutputs(to: looper.loopingPlayerItems)
+        }
         player.playImmediately(atRate: currentRate)
     }
 
+    private func attachVideoOutputs(to replicas: [AVPlayerItem]) {
+        let outputs = replicas.map { replica -> AVPlayerItemVideoOutput in
+            if let existing = replica.outputs.compactMap({ $0 as? AVPlayerItemVideoOutput }).first {
+                return existing
+            }
+            let output = Self.makeVideoOutput()
+            replica.add(output)
+            return output
+        }
+        videoOutputs.withLock { $0 = outputs }
+    }
+
+    private static func makeVideoOutput() -> AVPlayerItemVideoOutput {
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ])
+        output.suppressesPlayerRendering = true
+        return output
+    }
+
     public func stop() {
+        looperStatusObservation = nil
         player.pause()
         looper?.disableLooping()
         looper = nil
         player.removeAllItems()
-        videoOutput = nil
+        videoOutputs.withLock { $0 = [] }
         currentSlot = nil
         pixelBufferLock.withLock { $0 = nil }
     }
@@ -172,7 +198,8 @@ public final class VideoDeckPlayer: @unchecked Sendable {
     /// Samples the newest `IOSurface`-backed `CVPixelBuffer` for the current vsync host time.
     /// Never blocks; returns the last valid frame if no new video frame arrived on this vsync.
     public func copyLatestPixelBuffer(forHostTime hostTime: CFTimeInterval) -> CVPixelBuffer? {
-        if let output = videoOutput {
+        let outputs = videoOutputs.withLock { $0 }
+        for output in outputs {
             let itemTime = output.itemTime(forHostTime: hostTime)
             if itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime),
                let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
