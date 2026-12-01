@@ -154,6 +154,7 @@ public struct ControlDeckView: View {
                 .frame(width: 7, height: 7)
         }
         .padding(.trailing, S.xs)
+        .fixedSize()
         .accessibilityLabel("CRT")
     }
 
@@ -657,12 +658,45 @@ private struct BeatReadout: View {
                     .font(CRTTheme.Typography.displaySmall)
                     .foregroundStyle(CRTTheme.Palette.displayDim)
             }
-            HStack(spacing: CRTTheme.Space.xs) {
-                ForEach(0..<4, id: \.self) { beatIdx in
-                    LED(isOn: monitor.beatInBar == beatIdx, size: 7)
+            VStack(alignment: .leading, spacing: CRTTheme.Space.xs) {
+                HStack(spacing: CRTTheme.Space.xs) {
+                    ForEach(0..<4, id: \.self) { beatIdx in
+                        LED(isOn: monitor.beatInBar == beatIdx, size: 7)
+                    }
                 }
+                ClockSyncStatus(source: monitor.clockSource, peers: monitor.clockPeers)
             }
         }
+    }
+}
+
+/// Whether the beat grid is locked to an external clock, e.g. `link 2` (Link with two peers) or
+/// `int clock` when a sync source has no peers and the internal fallback clock is running.
+private struct ClockSyncStatus: View {
+    let source: ClockSourceKind
+    let peers: Int
+
+    private var isSynced: Bool { source != .audioTap && peers > 0 }
+
+    private var label: String {
+        switch source {
+        case .audioTap: return "tap"
+        case .abletonLink: return peers > 0 ? "link \(peers)" : "int clock"
+        case .proDJLink: return peers > 0 ? "cdj" : "int clock"
+        }
+    }
+
+    var body: some View {
+        // Reserve the widest label's width so the transport strip doesn't shift as peers come and go.
+        Text("int clock")
+            .hidden()
+            .overlay(alignment: .leading) {
+                Text(label)
+                    .foregroundStyle(isSynced ? CRTTheme.Palette.orange : CRTTheme.Palette.displayText)
+            }
+            .font(CRTTheme.Typography.displaySmall)
+            .fixedSize()
+            .accessibilityLabel(isSynced ? "synced, \(peers) peers" : "\(label), not synced")
     }
 }
 

@@ -15,7 +15,7 @@
 
 3. **Master Beat Clock (`CRTClock`):**
    - Pluggable `ClockSource` protocol supporting:
-     - **Ableton Link** (primary for Rekordbox Performance mode — sub-millisecond BPM & beat/bar phase).
+     - **Ableton Link** (primary for Rekordbox Performance mode — sub-millisecond BPM & beat/bar phase). Uses the real Link SDK (`Vendor/link` submodule, Link 3.1.5) through its `abl_link` C wrapper (`CAbletonLink` target). CRT only follows the session and never commits tempo, so tap/BPM edits can't change Rekordbox's tempo. With no peers it runs the internal clock and the deck shows `int clock`.
      - **Tap / Audio Tempo Clock** (fallback with phase nudge).
      - **Pro DJ Link UDP** (CDJ/XDJ standalone network beat packets).
 

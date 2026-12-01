@@ -13,6 +13,12 @@ An ultra-low-latency, 16-bit linear HDR live visual performance engine built nat
 
 ## Quick Start on MacBook M4 (macOS 14.2+ / macOS 15)
 
+### First: fetch the Ableton Link SDK
+```bash
+git submodule update --init --recursive
+```
+`build_app.sh` does this automatically if it's missing.
+
 ### Option 1: Build & Run Packaged `.app` (Recommended for CoreAudio Process Tap Permissions)
 ```bash
 ./Scripts/build_app.sh release
@@ -52,6 +58,10 @@ CRT_SNAPSHOT=/tmp/deck.png swift run -c release CRTApp
 ```
 
 The Metal preview renders black in snapshots; everything else is captured as drawn.
+
+## Ableton Link
+
+Beat sync uses the [Ableton Link](https://github.com/Ableton/link) SDK (© Ableton AG), vendored as a git submodule in `Vendor/link` and licensed under **GPLv2-or-later**. Distributing a CRT build that includes Link requires either releasing CRT under a GPL-compatible licence or a proprietary licence from Ableton (link-devs@ableton.com).
 
 ## Third-Party Fonts
 

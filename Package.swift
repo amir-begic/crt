@@ -16,10 +16,7 @@ let package = Package(
         .library(name: "CRTRender", targets: ["CRTRender"]),
         .library(name: "CRTUI", targets: ["CRTUI"]),
     ],
-    dependencies: [
-        // Optional: uncomment when linking Ableton Link C++ SDK on macOS:
-        // .package(url: "https://github.com/Ableton/link.git", branch: "master")
-    ],
+    dependencies: [],
     targets: [
         // MARK: - Core (Zero-dependency lock-free primitives, presets, state snapshots)
         .target(
@@ -42,10 +39,27 @@ let package = Package(
             ]
         ),
 
+        // MARK: - Ableton Link (vendored git submodule at Vendor/link, pinned to Link-3.1.5)
+        // Compiles Link's official C wrapper (`abl_link`) so Swift can call the header-only C++ SDK.
+        // Run `git submodule update --init --recursive` after cloning to fetch Link and its asio.
+        .target(
+            name: "CAbletonLink",
+            path: "Vendor/link/extensions/abl_link",
+            sources: ["src/abl_link.cpp"],
+            publicHeadersPath: "include",
+            cxxSettings: [
+                .headerSearchPath("../../include"),
+                .headerSearchPath("../../modules/asio-standalone/asio/include"),
+                .define("LINK_PLATFORM_UNIX", to: "1"),
+                .define("LINK_PLATFORM_MACOSX", to: "1"),
+                .unsafeFlags(["-w"])
+            ]
+        ),
+
         // MARK: - Clock (ClockSource protocol, Ableton Link adapter, Tap/Audio Beat, Pro DJ Link UDP)
         .target(
             name: "CRTClock",
-            dependencies: ["CRTCore"],
+            dependencies: ["CRTCore", "CAbletonLink"],
             linkerSettings: [
                 .linkedFramework("Network")
             ]
@@ -139,5 +153,10 @@ let package = Package(
             name: "CRTAudioTests",
             dependencies: ["CRTAudio", "CRTCore"]
         ),
-    ]
+        .testTarget(
+            name: "CRTClockTests",
+            dependencies: ["CRTClock", "CRTCore"]
+        ),
+    ],
+    cxxLanguageStandard: .cxx17
 )

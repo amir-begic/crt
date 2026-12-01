@@ -10,6 +10,11 @@ BUILD_CONFIG="${1:-release}"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 
+if [ ! -f "$ROOT_DIR/Vendor/link/modules/asio-standalone/asio/include/asio.hpp" ]; then
+    echo "==> Fetching Ableton Link submodule..."
+    git -C "$ROOT_DIR" submodule update --init --recursive
+fi
+
 echo "==> Building $APP_NAME ($BUILD_CONFIG) for Apple Silicon..."
 cd "$ROOT_DIR"
 swift build -c "$BUILD_CONFIG"

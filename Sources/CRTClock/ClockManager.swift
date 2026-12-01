@@ -1,3 +1,4 @@
+import CAbletonLink
 import CRTCore
 import Foundation
 import Network
@@ -115,34 +116,110 @@ public final class TapAudioClockSource: ClockSource, @unchecked Sendable {
 
 // MARK: - 2. Ableton Link Clock Source (Rekordbox Performance Mode Primary)
 
-/// Bridges Rekordbox's built-in Ableton Link session into `crt`.
+/// Joins the Ableton Link session on the local network (e.g. Rekordbox Performance mode with
+/// LINK enabled) through Link's C wrapper `abl_link`.
 ///
-/// Out-of-the-box, runs a high-precision phase-locked internal fallback clock so `crt` builds
-/// without external git clones. When `Ableton/link` is enabled in `Package.swift` with
-/// `-DABLETON_LINK_ENABLED`, swap the `linkSession` hooks below directly to `ableton::Link`.
+/// CRT is a **follower**: it never commits tempo or beat changes to the Link session, so tapping
+/// or setting BPM in CRT can't drag Rekordbox's tempo around mid-set. While peers are connected,
+/// BPM and beat phase come straight from the session; phase nudges are applied as a local offset.
+/// With no peers, snapshots come from the internal fallback clock (tap / manual BPM work there)
+/// and report `peersConnected == 0`, which the UI shows as "internal clock".
 public final class AbletonLinkClockSource: ClockSource, @unchecked Sendable {
     public let kind: ClockSourceKind = .abletonLink
-    private let fallback = TapAudioClockSource(initialBPM: 128.0)
 
-    public init() {}
+    /// Beats per bar used for Link phase alignment, matching the 4-beat bar used everywhere in CRT.
+    static let quantum: Double = 4.0
+
+    private let fallback = TapAudioClockSource(initialBPM: 128.0)
+    private let link: abl_link
+    /// The reusable session-state buffer; guarded by `lock` since snapshots come from several threads.
+    private let lock: OSAllocatedUnfairLock<LinkState>
+
+    private struct LinkState: @unchecked Sendable {
+        var sessionState: abl_link_session_state
+        /// Local phase offset (beats) from `nudgePhase`, never sent to other peers.
+        var phaseOffset: Double = 0.0
+    }
+
+    public init() {
+        link = abl_link_create(128.0)
+        lock = OSAllocatedUnfairLock(initialState: LinkState(sessionState: abl_link_create_session_state()))
+    }
+
+    deinit {
+        abl_link_enable(link, false)
+        lock.withLock { abl_link_destroy_session_state($0.sessionState) }
+        abl_link_destroy(link)
+    }
 
     public func start() {
         fallback.start()
+        abl_link_enable(link, true)
     }
 
     public func stop() {
+        abl_link_enable(link, false)
         fallback.stop()
     }
 
+    /// Number of other Link peers in the session (0 when disabled or alone).
+    public var peerCount: Int { Int(abl_link_num_peers(link)) }
+
     public func snapshot(at hostTime: Double) -> BeatSnapshot {
-        var snap = fallback.snapshot(at: hostTime)
-        snap.source = .abletonLink
-        return snap
+        let peers = abl_link_is_enabled(link) ? peerCount : 0
+        guard peers > 0 else {
+            var snap = fallback.snapshot(at: hostTime)
+            snap.source = .abletonLink
+            snap.peersConnected = 0
+            return snap
+        }
+
+        // `hostTime` is `systemUptime` seconds; Link's clock is host-time microseconds.
+        // Map through the current offset between the two so callers can ask about future frames.
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let nowLinkMicros = abl_link_clock_micros(link)
+        let linkMicros = nowLinkMicros + Int64(((hostTime - nowUptime) * 1_000_000).rounded())
+
+        let (bpm, rawBeat, offset) = lock.withLock { state -> (Double, Double, Double) in
+            abl_link_capture_app_session_state(link, state.sessionState)
+            return (
+                abl_link_tempo(state.sessionState),
+                abl_link_beat_at_time(state.sessionState, linkMicros, Self.quantum),
+                state.phaseOffset
+            )
+        }
+        return Self.makeSnapshot(bpm: bpm, beatPosition: rawBeat + offset, peers: peers, hostTime: hostTime)
     }
 
+    /// Builds a snapshot from a Link-session beat position. With quantum 4, Link guarantees beat
+    /// 0 mod 4 is a downbeat shared by all peers, so bar phase is simply `beat / 4`.
+    static func makeSnapshot(bpm: Double, beatPosition: Double, peers: Int, hostTime: Double) -> BeatSnapshot {
+        func wrap(_ x: Double, _ m: Double) -> Double {
+            let r = x.truncatingRemainder(dividingBy: m)
+            return r < 0 ? r + m : r
+        }
+        let barBeat = wrap(beatPosition, quantum)
+        return BeatSnapshot(
+            bpm: bpm,
+            beatPosition: beatPosition,
+            beatPhase: wrap(beatPosition, 1.0),
+            barPhase: barBeat / quantum,
+            beatInBar: min(Int(barBeat), Int(quantum) - 1),
+            isPlaying: true,
+            peersConnected: peers,
+            source: .abletonLink,
+            timestamp: hostTime
+        )
+    }
+
+    // Tempo edits only drive the internal clock; with peers present the session owns the tempo.
     public func tapTempo(at hostTime: Double) { fallback.tapTempo(at: hostTime) }
-    public func nudgePhase(beats: Double) { fallback.nudgePhase(beats: beats) }
     public func setManualBPM(_ bpm: Double) { fallback.setManualBPM(bpm) }
+
+    public func nudgePhase(beats: Double) {
+        fallback.nudgePhase(beats: beats)
+        lock.withLock { $0.phaseOffset += beats }
+    }
 }
 
 // MARK: - 3. Pioneer Pro DJ Link UDP Beat Listener (CDJ / XDJ Standalone Ready)

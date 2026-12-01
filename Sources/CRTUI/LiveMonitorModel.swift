@@ -14,6 +14,8 @@ import SwiftUI
 public final class LiveMonitorModel: ObservableObject {
     @Published public private(set) var bpm: Double = BeatSnapshot.initial.bpm
     @Published public private(set) var beatInBar: Int = BeatSnapshot.initial.beatInBar
+    @Published public private(set) var clockSource: ClockSourceKind = BeatSnapshot.initial.source
+    @Published public private(set) var clockPeers: Int = 0
 
     /// Six band levels quantized to the meter's pixel resolution.
     @Published public private(set) var bands: [Float] = Array(repeating: 0, count: 6)
@@ -31,6 +33,8 @@ public final class LiveMonitorModel: ObservableObject {
     func update(audio: AudioAnalysisSnapshot, beat: BeatSnapshot, telemetry: RenderTelemetry) {
         assign(\.bpm, (beat.bpm * 10).rounded() / 10)
         assign(\.beatInBar, beat.beatInBar)
+        assign(\.clockSource, beat.source)
+        assign(\.clockPeers, beat.peersConnected)
 
         let levels = [audio.subBass, audio.kick, audio.lowMid, audio.mid, audio.high, audio.air]
         assign(\.bands, levels.map { ($0 * Self.meterSteps).rounded() / Self.meterSteps })
