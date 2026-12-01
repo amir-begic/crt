@@ -13,11 +13,14 @@ An ultra-low-latency, 16-bit linear HDR live visual performance engine built nat
 
 ## Quick Start on MacBook M4 (macOS 14.2+ / macOS 15)
 
-### First: fetch the Ableton Link SDK
+### Get the code and build
+On a new machine:
 ```bash
-git submodule update --init --recursive
+git clone --recurse-submodules git@github.com:amir-begic/crt.git
+cd crt
+./Scripts/build_app.sh release
 ```
-`build_app.sh` does this automatically if it's missing.
+`--recurse-submodules` also fetches the Ableton Link SDK (`Vendor/link`). In an existing clone, run `git pull` and then `git submodule update --init --recursive`; `build_app.sh` also fetches Link if it's missing.
 
 ### Option 1: Build & Run Packaged `.app` (Recommended for CoreAudio Process Tap Permissions)
 ```bash
