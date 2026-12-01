@@ -342,7 +342,7 @@ fragment float4 feedback_fragment(
     return float4(outCol, 1.0);
 }
 
-// MARK: - Pass 3: Master FX Stack (Liquid Warp, Kaleidoscope, Glitch, CRT Analog, ACES HDR Tone Map)
+// MARK: - Pass 3: Master FX Stack (Liquid Warp, Kaleidoscope, Glitch, CRT Analog, Highlight Rolloff, sRGB Encode)
 
 static inline float2 applyCRTCurvature(float2 uv, float curvature) {
     if (curvature <= 0.0001) return uv;
@@ -352,13 +352,23 @@ static inline float2 applyCRTCurvature(float2 uv, float curvature) {
     return cc * 0.5 + 0.5;
 }
 
-static inline float3 acesToneMap(float3 x) {
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+// Linear-light highlight rolloff. Identity below the knee, so ordinary video passes through
+// unchanged; values above it (bloom, strobe at 2.2, stacked feedback) ease toward 1.0 instead of
+// clipping. Continuous with slope 1 at the knee. Linear 1.0 lands at ~0.963 (sRGB ~251/255).
+static inline float3 highlightRolloff(float3 x) {
+    const float knee = 0.9;
+    float3 over = max(x - knee, float3(0.0));
+    float3 shoulder = knee + (1.0 - knee) * (1.0 - exp(-over / (1.0 - knee)));
+    return select(x, shoulder, x > knee);
+}
+
+// Linear light -> sRGB-encoded values for the plain bgra8Unorm output targets. Video is
+// decoded through bgra8Unorm_srgb textures (sRGB -> linear) and every pass works in linear
+// light, so the output must be encoded again or the display shows linear values as if they
+// were encoded (mid-grey 127 came out as ~80).
+static inline float3 linearToSRGB(float3 c) {
+    c = saturate(c);
+    return select(12.92 * c, 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, c > 0.0031308);
 }
 
 fragment float4 master_fx_fragment(
@@ -464,9 +474,9 @@ fragment float4 master_fx_fragment(
         col = mix(col, max(float3(1.0) - saturate(col), float3(0.0)), u.invertAmount);
     }
 
-    // 11. ACES Filmic Tone Map + Master Dimmer (Blackout)
-    col = acesToneMap(max(col, float3(0.0))) * u.masterDimmer;
-    return float4(col, 1.0);
+    // 11. Highlight rolloff + Master Dimmer (Blackout) in linear light, then sRGB encode
+    col = highlightRolloff(max(col, float3(0.0))) * u.masterDimmer;
+    return float4(linearToSRGB(col), 1.0);
 }
 
 // MARK: - Pass 4: Zero-Copy Aspect-Preserving Output Blit (HDMI & Control Preview)

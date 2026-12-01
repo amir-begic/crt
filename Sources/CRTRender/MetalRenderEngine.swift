@@ -383,7 +383,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
         }
         feedbackPingIndex = 1 - feedbackPingIndex
 
-        // Pass 3: Master FX Stack (CRT, VHS Glitch, Liquid Warp, Kaleidoscope, ACES) -> masterOutputTexture
+        // Pass 3: Master FX Stack (CRT, VHS Glitch, Liquid Warp, Kaleidoscope, rolloff, sRGB encode) -> masterOutputTexture
         if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: masterOutputTexture) {
             enc.setRenderPipelineState(masterFXPipeline)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalFrameUniforms>.stride, index: 0)
