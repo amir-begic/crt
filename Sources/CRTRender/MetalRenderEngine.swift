@@ -507,11 +507,12 @@ public final class MetalRenderEngine: @unchecked Sendable {
     /// Loads compiled Metal library from Bundle.module, falling back to compiling
     /// `Shaders/CRTShaders.metal` at runtime (ensuring `swift run` and Xcode both work seamlessly).
     private static func loadShaderLibrary(device: MTLDevice) throws -> MTLLibrary {
-        if let defaultLib = try? device.makeDefaultLibrary(bundle: Bundle.module) {
+        let resources = Bundle.crtRenderResources
+        if let defaultLib = try? device.makeDefaultLibrary(bundle: resources) {
             return defaultLib
         }
-        guard let shaderURL = Bundle.module.url(forResource: "CRTShaders", withExtension: "metal", subdirectory: "Shaders")
-            ?? Bundle.module.url(forResource: "CRTShaders", withExtension: "metal") else {
+        guard let shaderURL = resources.url(forResource: "CRTShaders", withExtension: "metal", subdirectory: "Shaders")
+            ?? resources.url(forResource: "CRTShaders", withExtension: "metal") else {
             throw NSError(domain: "CRTRender", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "Could not locate CRTShaders.metal in CRTRender bundle"
             ])
@@ -521,4 +522,18 @@ public final class MetalRenderEngine: @unchecked Sendable {
         options.fastMathEnabled = true
         return try device.makeLibrary(source: source, options: options)
     }
+}
+
+extension Bundle {
+    /// CRTRender's resource bundle. SwiftPM's generated `Bundle.module` only looks next to the
+    /// executable's bundle root and in the absolute `.build` path, so inside `CRT.app` (where
+    /// `build_app.sh` places it in `Contents/Resources`) it only worked on the machine that
+    /// built it. Look in the app's resources first.
+    static let crtRenderResources: Bundle = {
+        if let url = Bundle.main.resourceURL?.appendingPathComponent("CRT_CRTRender.bundle"),
+           let bundle = Bundle(url: url) {
+            return bundle
+        }
+        return Bundle.module
+    }()
 }
