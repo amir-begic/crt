@@ -157,9 +157,22 @@ public final class ProResCacheManager: @unchecked Sendable {
         }
         writer.startSession(atSourceTime: .zero)
 
+        // AVFoundation's reader/writer objects aren't Sendable. They're only used from `queue`
+        // (requestMediaDataWhenReady calls back serially there), so carrying them in an
+        // unchecked box is safe.
+        struct TranscodeSession: @unchecked Sendable {
+            let reader: AVAssetReader
+            let readerOutput: AVAssetReaderTrackOutput
+            let writer: AVAssetWriter
+            let writerInput: AVAssetWriterInput
+        }
+        let session = TranscodeSession(reader: reader, readerOutput: readerOutput, writer: writer, writerInput: writerInput)
+
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             var hasCompleted = false
-            writerInput.requestMediaDataWhenReady(on: queue) {
+            session.writerInput.requestMediaDataWhenReady(on: queue) {
+                let reader = session.reader, readerOutput = session.readerOutput
+                let writer = session.writer, writerInput = session.writerInput
                 while writerInput.isReadyForMoreMediaData && !hasCompleted {
                     if let sampleBuffer = readerOutput.copyNextSampleBuffer() {
                         if !writerInput.append(sampleBuffer) {
