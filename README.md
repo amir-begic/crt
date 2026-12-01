@@ -69,6 +69,12 @@ CRT's default clock (**clock: audio**) follows the tempo of the music it hears t
 - **tap** sets tempo and beat immediately. CRT goes back to following the music as soon as the detected tempo agrees with your taps, or after it has clearly disagreed for 8 seconds.
 - **Beat 1 of the bar** isn't detected: the beat lights land on the beats, but the bar count starts wherever CRT locked. Use tap or nudge to line up the downbeat.
 
+**Stuck on `locking…`?** Check that the audio display shows a signal while Rekordbox plays. If it says `no signal`, macOS is blocking audio capture and CRT only receives silence: allow the app under **System Settings → Privacy & Security → Screen & System Audio Recording → System Audio Recording Only** (**CRT** for the packaged app; Terminal or your editor when using `swift run`), then restart CRT. To see what detection hears, start CRT with logging; it prints one line per second:
+
+```bash
+CRT_TEMPO_LOG=1 dist/CRT.app/Contents/MacOS/CRTApp
+```
+
 How it works: the audio analyzer emits an onset-strength value every 256 samples ([`AudioAnalyzerDSP`](Sources/CRTAudio/AudioAnalyzerDSP.swift) → [`OnsetHistory`](Sources/CRTCore/OnsetHistory.swift)). Four times a second, [`TempoEstimator`](Sources/CRTClock/TempoEstimator.swift) autocorrelates the last 8 seconds, scores candidate tempos on up to eight beat multiples, and finds the beat phase. [`AudioBeatClockSource`](Sources/CRTClock/AudioBeatClockSource.swift) turns that into a steady beat clock.
 
 ### Tempo bench

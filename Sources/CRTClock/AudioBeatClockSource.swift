@@ -250,6 +250,7 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
             )
             : nil
         lastEstimate = estimate
+        if Self.diagnosticsEnabled { logDiagnostics(now: now, info: info, stale: stale, estimate: estimate, change: changeEstimate) }
 
         lock.withLock { s in
             guard let est = estimate, Self.isUsable(est) else {
@@ -266,6 +267,29 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
                 apply(est, to: &s, now: now)
             }
         }
+    }
+
+    // MARK: Diagnostics
+
+    /// `CRT_TEMPO_LOG=1` prints one line per second describing what detection sees.
+    static let diagnosticsEnabled = ProcessInfo.processInfo.environment["CRT_TEMPO_LOG"] == "1"
+    private var lastLogTime = 0.0
+
+    private func logDiagnostics(now: Double, info: OnsetHistory.Info, stale: Bool, estimate: TempoEstimate?, change: TempoEstimate?) {
+        guard now - lastLogTime >= 1.0 else { return }
+        lastLogTime = now
+        let snap = snapshot(at: now)
+        func fmt(_ e: TempoEstimate?) -> String {
+            guard let e else { return "none" }
+            return String(format: "%.2f bpm conf %.2f level %.4f recent %.4f usable %@",
+                          e.bpm, e.confidence, e.onsetLevel, e.recentOnsetLevel, Self.isUsable(e) ? "yes" : "no")
+        }
+        let line = String(
+            format: "[tempo] frames %d @ %.1f Hz, newest %.2fs ago%@ | 8s: %@ | 4s: %@ | clock %.2f %@\n",
+            info.count, info.frameRate, now - info.newestFrameTime, stale ? " (STALE)" : "",
+            fmt(estimate), fmt(change), snap.bpm, snap.syncState.rawValue
+        )
+        FileHandle.standardError.write(Data(line.utf8))
     }
 
     private static func isUsable(_ est: TempoEstimate) -> Bool {
