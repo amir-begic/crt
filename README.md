@@ -69,6 +69,8 @@ CRT's default clock (**clock: audio**) follows the tempo of the music it hears t
 - **tap** sets tempo and beat immediately. CRT goes back to following the music as soon as the detected tempo agrees with your taps, or after it has clearly disagreed for 8 seconds.
 - **Beat 1 of the bar** isn't detected: the beat lights land on the beats, but the bar count starts wherever CRT locked. Use tap or nudge to line up the downbeat.
 
+**Input key** (right of the audio display) shows what CRT hears: `in: rkbx` (Rekordbox only), `in: mix` (every app, notification sounds included: the fallback while Rekordbox isn't running; CRT switches to Rekordbox by itself as soon as it starts, and back to the mix if it quits) or `in: line`. Click it to toggle line-in.
+
 **Stuck on `locking…`?** Check that the audio display shows a signal while Rekordbox plays. If it says `no signal`, macOS is blocking audio capture and CRT only receives silence: allow the app under **System Settings → Privacy & Security → Screen & System Audio Recording → System Audio Recording Only** (**CRT** for the packaged app; Terminal or your editor when using `swift run`), then restart CRT. To see what detection hears, start CRT with logging; it prints one line per second:
 
 ```bash

@@ -196,11 +196,61 @@ func runFile(_ path: String) throws {
         let data = buffer.floatChannelData![c]
         for i in mono.indices { mono[i] += data[i] / Float(channels) }
     }
-    // Resample-free: the analyzer handles any rate; time just scales with the file's rate.
-    let rateScale = sampleRate / format.sampleRate
     print("\(path) (\(Int(format.sampleRate)) Hz, \(String(format: "%.0f", Double(mono.count) / format.sampleRate))s)")
-    _ = simulateFile(samples: mono, fileRate: format.sampleRate)
-    _ = rateScale
+    if CommandLine.arguments.contains("--sections") {
+        printSections(samples: mono, fileRate: format.sampleRate)
+    } else {
+        _ = simulateFile(samples: mono, fileRate: format.sampleRate)
+    }
+}
+
+/// `--trace=START-END` (seconds) with `--sections`: analyzer values every 50 ms in that range.
+let traceRange: ClosedRange<Double>? = {
+    guard let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--trace=") }) else { return nil }
+    let parts = arg.dropFirst("--trace=".count).split(separator: "-").compactMap { Double($0) }
+    return parts.count == 2 ? parts[0]...parts[1] : nil
+}()
+
+/// `--sections`: prints each musical-section change (held ≥ 0.5 s, to skip flicker) and every
+/// drop the analyzer fires, for checking drop detection on real tracks.
+func printSections(samples: [Float], fileRate: Double) {
+    let dsp = AudioAnalyzerDSP()
+    var pos = 0
+    var lastDropImpulse: Float = 0
+    var drops: [Double] = []
+    var shown: MusicalSection?
+    var candidate: MusicalSection?
+    var candidateSince = 0.0
+    samples.withUnsafeBufferPointer { buf in
+        while pos < buf.count {
+            let n = min(blockSize, buf.count - pos)
+            dsp.process(samples: buf.baseAddress! + pos, count: n, sampleRate: fileRate, timestamp: 0, blockEndUptime: 0)
+            pos += n
+            let t = Double(pos) / fileRate
+            let snap = dsp.latestSnapshot
+            // Rising edge: the impulse is set to 1 on a hop and decays by 0.94 per hop after, so it
+            // can already be below 1 by the end of the block it fired in.
+            if snap.dropImpulse > 0.8 && snap.dropImpulse > lastDropImpulse + 0.2 {
+                drops.append(t)
+                print(String(format: "  %6.1fs  DROP", t))
+            }
+            lastDropImpulse = snap.dropImpulse
+            if let range = traceRange, range.contains(t), Int(t * 20) != Int((t - Double(n) / fileRate) * 20) {
+                let d = dsp.dropDebug
+                print(String(format: "    t=%6.2f %-9@ bass %.2f short %.2f long %.2f kick %.2f | quiet %.1fs b1 %.2f b30 %.2f %@ drop %.2f",
+                             t, "\(snap.section)" as NSString, d.bassEnergy, d.shortBass, d.longBass, d.kickEnv,
+                             d.quietSeconds, d.bass1s, d.bass30s, d.armed ? "ARMED" : "-", snap.dropImpulse))
+            }
+            if snap.section != candidate {
+                candidate = snap.section
+                candidateSince = t
+            } else if snap.section != shown, t - candidateSince >= 0.5 {
+                shown = snap.section
+                print(String(format: "  %6.1fs  %@", candidateSince, "\(snap.section)" as NSString))
+            }
+        }
+    }
+    print("  drops: \(drops.count)")
 }
 
 func simulateFile(samples: [Float], fileRate: Double) -> AudioBeatClockSource {

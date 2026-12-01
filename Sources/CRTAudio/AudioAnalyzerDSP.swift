@@ -45,12 +45,54 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
     private var tension: Float = 0
     private var dropImpulse: Float = 0
     private var dropCooldownFrames: Int = 0
+    /// Drop arming, so a drop fires once per breakdown/buildup instead of on every bass return:
+    /// seconds with the bass away (see `bass1s`) accumulate and leak away slowly otherwise, so
+    /// short interruptions still add up; a drop needs `dropArmSeconds` of it and at least
+    /// `dropRefractorySeconds` since the previous drop. Firing empties the account.
+    private var quietSeconds: Double = 0
+    /// Bass averaged over ~1 s and ~30 s. Quiet time only counts while the 1 s average is well
+    /// below the 30 s one: a real breakdown takes the bass away for seconds (sparse stabs still
+    /// leave it at ~40–50%), while a pumping or wobbling bassline averages out near 100%.
+    private var bass1s: Float = 0
+    private var bass30s: Float = 0.05
+    private static let breakdownBassRatio: Float = 0.6
+    private var secondsSinceQuiet: Double = .infinity
+    private var secondsSinceDrop: Double = .infinity
+    private static let dropArmSeconds: Double = 1.0
+    /// 4 s of groove erase 1 s of accumulated quiet.
+    private static let quietLeakRate: Double = 0.25
+    /// Minimum gap after a real drop (a breakdown plus drop takes ≥ 4 bars ≈ 7.5 s at 128 BPM).
+    private static let dropRefractorySeconds: Double = 8.0
+    /// Minimum gap after a drop that turned out to be only a big hit (see `lastDropWasHit`).
+    private static let hitRefractorySeconds: Double = 3.5
+    /// Whether the last drop was real is decided `dropJudgeWindow` after it: if the 1 s bass
+    /// average is still up (not "away"), it was a drop and the refractory applies. If the bass
+    /// has gone again, it was only a big hit (a bass stab in a breakdown) and doesn't block the
+    /// next drop. The 1 s average rides over side-chain pumping in a real drop.
+    private static let dropJudgeWindow: Double = 1.5
+    private var lastDropWasHit = false
+    /// A drop may fire this long after the section has already left breakdown/buildup: the first
+    /// loud hops flip the section before the smoothed bass registers the surge (~20 ms later).
+    private static let dropGraceSeconds: Double = 0.4
     private var silentFrameCount: Int = 0
     private var currentSection: MusicalSection = .breakdown
 
     /// Receives one onset-strength value per hop for tempo detection, if set.
     public var onsetHistory: OnsetHistory?
     private var lastOnsetStrength: Float = 0
+
+    /// Drop-detector internals for offline tuning (`CRTTempoBench --trace`).
+    public struct DropDebug: Sendable {
+        public var quietSeconds: Double
+        public var bass1s: Float
+        public var bass30s: Float
+        public var armed: Bool
+        public var bassEnergy: Float
+        public var shortBass: Float
+        public var longBass: Float
+        public var kickEnv: Float
+    }
+    public private(set) var dropDebug = DropDebug(quietSeconds: 0, bass1s: 0, bass30s: 0, armed: false, bassEnergy: 0, shortBass: 0, longBass: 0, kickEnv: 0)
 
     public private(set) var latestSnapshot: AudioAnalysisSnapshot = .zero
     public private(set) var latestTexturePayload: AudioTexturePayload = .empty
@@ -296,11 +338,26 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
             tension = max(0.0, tension - 0.012)
         }
 
-        // Detect sudden DROP (strong bass + RMS surge after low-bass breakdown/buildup)
+        // Detect sudden DROP (strong bass + RMS surge after low-bass breakdown/buildup).
+        // Only once per armed breakdown/buildup, and still allowed shortly after the section left it.
+        let hopSeconds = Double(Self.hopSize) / sampleRate
         let bassSurge = (bassEnergy > 0.62) && (shortBass > longBass * 1.18) && (kickFluxEnv > 0.45)
-        if bassSurge && dropCooldownFrames == 0 && (currentSection == .breakdown || currentSection == .buildup || tension > 0.25) {
+        let nearQuiet = currentSection == .breakdown || currentSection == .buildup
+            || secondsSinceQuiet <= Self.dropGraceSeconds
+            || tension > 0.25
+        if secondsSinceDrop < Self.dropJudgeWindow, secondsSinceDrop + hopSeconds >= Self.dropJudgeWindow {
+            lastDropWasHit = bass1s < bass30s * Self.breakdownBassRatio
+        }
+        let armed = quietSeconds >= Self.dropArmSeconds
+            && (secondsSinceDrop >= Self.dropRefractorySeconds
+                || (lastDropWasHit && secondsSinceDrop >= Self.hitRefractorySeconds))
+        secondsSinceDrop += hopSeconds
+        if bassSurge && dropCooldownFrames == 0 && armed && nearQuiet {
             dropImpulse = 1.0
             dropCooldownFrames = 320 // ~1.7s refractory guard
+            quietSeconds = 0
+            secondsSinceDrop = 0
+            lastDropWasHit = false
             currentSection = .drop
             tension = 0.0
         } else if isSilent || (shortRMS < longRMS * 0.55 && shortBass < 0.25) {
@@ -311,6 +368,20 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
             currentSection = .drop
         } else {
             currentSection = .groove
+        }
+
+        dropDebug = DropDebug(quietSeconds: quietSeconds, bass1s: bass1s, bass30s: bass30s, armed: armed,
+                              bassEnergy: bassEnergy, shortBass: shortBass, longBass: longBass, kickEnv: kickFluxEnv)
+        bass1s += (bassEnergy - bass1s) * Float(hopSeconds / 1.0)
+        bass30s = max(0.05, bass30s + (bassEnergy - bass30s) * Float(hopSeconds / 30.0))
+        let bassAway = bass1s < bass30s * Self.breakdownBassRatio
+
+        if bassAway {
+            quietSeconds += hopSeconds
+            secondsSinceQuiet = 0
+        } else {
+            quietSeconds = max(0, quietSeconds - hopSeconds * Self.quietLeakRate)
+            secondsSinceQuiet += hopSeconds
         }
 
         latestSnapshot = AudioAnalysisSnapshot(
