@@ -48,6 +48,10 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
     private var silentFrameCount: Int = 0
     private var currentSection: MusicalSection = .breakdown
 
+    /// Receives one onset-strength value per hop for tempo detection, if set.
+    public var onsetHistory: OnsetHistory?
+    private var lastOnsetStrength: Float = 0
+
     public private(set) var latestSnapshot: AudioAnalysisSnapshot = .zero
     public private(set) var latestTexturePayload: AudioTexturePayload = .empty
 
@@ -76,14 +80,20 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
     /// Processes a block of mono (or mixed-down stereo) float samples.
     /// Returns `true` whenever a new FFT hop completed and updated `latestSnapshot`.
     @discardableResult
+    ///
+    /// `blockEndUptime` is the `systemUptime` at which the last sample of this block was captured;
+    /// it timestamps onset frames for tempo detection. It defaults to "now", which is right for
+    /// live capture; offline analysis passes its own stream time.
     public func process(
         samples: UnsafePointer<Float>,
         count: Int,
         sampleRate: Double,
-        timestamp: Double
+        timestamp: Double,
+        blockEndUptime: Double? = nil
     ) -> Bool {
         var didUpdate = false
         let n = Self.fftSize
+        let blockEnd = blockEndUptime ?? ProcessInfo.processInfo.systemUptime
 
         for i in 0..<count {
             ringBuffer[ringWriteIndex] = samples[i]
@@ -95,6 +105,14 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
                 samplesSinceLastHop = 0
                 analyzeCurrentWindow(sampleRate: sampleRate, timestamp: timestamp)
                 didUpdate = true
+                if let history = onsetHistory {
+                    let frameTime = blockEnd - Double(count - 1 - i) / sampleRate
+                    history.push(
+                        lastOnsetStrength,
+                        frameTime: frameTime,
+                        frameRate: sampleRate / Double(Self.hopSize)
+                    )
+                }
             }
         }
         return didUpdate
@@ -102,10 +120,21 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
 
     /// Convenience overload for Swift arrays (ideal for unit tests & synthetic signals).
     @discardableResult
-    public func process(samples: [Float], sampleRate: Double = 48_000, timestamp: Double = 0) -> Bool {
+    public func process(
+        samples: [Float],
+        sampleRate: Double = 48_000,
+        timestamp: Double = 0,
+        blockEndUptime: Double? = nil
+    ) -> Bool {
         samples.withUnsafeBufferPointer { ptr in
             guard let base = ptr.baseAddress else { return false }
-            return process(samples: base, count: ptr.count, sampleRate: sampleRate, timestamp: timestamp)
+            return process(
+                samples: base,
+                count: ptr.count,
+                sampleRate: sampleRate,
+                timestamp: timestamp,
+                blockEndUptime: blockEndUptime
+            )
         }
     }
 
@@ -219,6 +248,10 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
         let kickTrigger = min(1.0, kickFlux / max(bandPeaks[1] * 3.0, 0.02))
         let snareTrigger = min(1.0, snareFlux / max(bandPeaks[3] * 8.0, 0.02))
         let hatTrigger = min(1.0, hatFlux / max(bandPeaks[4] * 10.0, 0.02))
+
+        // Onset strength for tempo detection: the raw (un-smoothed) per-hop triggers, weighted
+        // towards the kick since four-on-the-floor kicks carry the clearest beat.
+        lastOnsetStrength = isSilent ? 0 : kickTrigger + 0.5 * snareTrigger + 0.25 * hatTrigger
 
         kickFluxEnv = max(kickTrigger, kickFluxEnv * 0.80)
         snareFluxEnv = max(snareTrigger, snareFluxEnv * 0.78)

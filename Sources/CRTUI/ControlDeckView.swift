@@ -76,6 +76,18 @@ public struct ControlDeckView: View {
                 .buttonStyle(KeyButtonStyle(minWidth: 44))
                 .fixedSize()
 
+            // Fix a half- or double-tempo reading; detection keeps the chosen octave.
+            // Stacked compact keys so the pair takes one key's width in the strip.
+            VStack(spacing: S.xxs) {
+                Button("×2") { engine.clockManager.scaleTempo(by: 2.0) }
+                    .buttonStyle(KeyButtonStyle(minWidth: 28, compact: true))
+                    .help("Double the tempo")
+                Button("÷2") { engine.clockManager.scaleTempo(by: 0.5) }
+                    .buttonStyle(KeyButtonStyle(minWidth: 28, compact: true))
+                    .help("Halve the tempo")
+            }
+            .fixedSize()
+
             KeyMenu(
                 legend: "clock",
                 items: ClockSourceKind.allCases,
@@ -664,23 +676,35 @@ private struct BeatReadout: View {
                         LED(isOn: monitor.beatInBar == beatIdx, size: 7)
                     }
                 }
-                ClockSyncStatus(source: monitor.clockSource, peers: monitor.clockPeers)
+                ClockSyncStatus(source: monitor.clockSource, peers: monitor.clockPeers, syncState: monitor.clockSyncState)
             }
         }
     }
 }
 
-/// Whether the beat grid is locked to an external clock, e.g. `link 2` (Link with two peers) or
-/// `int clock` when a sync source has no peers and the internal fallback clock is running.
+/// Whether the beat grid is locked to something real: `audio` when following the music,
+/// `link 2` for Link with two peers; otherwise `locking…`, `hold`, `tap` or `int clock`.
 private struct ClockSyncStatus: View {
     let source: ClockSourceKind
     let peers: Int
+    let syncState: ClockSyncState
 
-    private var isSynced: Bool { source != .audioTap && peers > 0 }
+    private var isSynced: Bool {
+        switch source {
+        case .audioTap: return syncState == .locked
+        case .abletonLink, .proDJLink: return peers > 0
+        }
+    }
 
     private var label: String {
         switch source {
-        case .audioTap: return "tap"
+        case .audioTap:
+            switch syncState {
+            case .locked: return "audio"
+            case .locking: return "locking…"
+            case .holding: return "hold"
+            case .manual: return "tap"
+            }
         case .abletonLink: return peers > 0 ? "link \(peers)" : "int clock"
         case .proDJLink: return peers > 0 ? "cdj" : "int clock"
         }

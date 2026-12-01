@@ -13,6 +13,15 @@ public protocol ClockSource: AnyObject, Sendable {
     func tapTempo(at hostTime: Double)
     func nudgePhase(beats: Double)
     func setManualBPM(_ bpm: Double)
+    /// Multiplies the tempo, e.g. ×2 / ÷2 to fix a half- or double-tempo reading.
+    func scaleTempo(by factor: Double)
+}
+
+extension ClockSource {
+    public func scaleTempo(by factor: Double) {
+        let current = snapshot(at: ProcessInfo.processInfo.systemUptime).bpm
+        setManualBPM(current * factor)
+    }
 }
 
 // MARK: - 1. Free-Running / Tap Tempo Clock (Always-Available Fallback)
@@ -317,7 +326,7 @@ public final class ClockManager: @unchecked Sendable {
     public let beatBuffer = TripleBuffer<BeatSnapshot>(initialValue: .initial)
 
     private var sources: [ClockSourceKind: ClockSource]
-    private var activeKind: ClockSourceKind = .abletonLink
+    private var activeKind: ClockSourceKind = .audioTap
 
     private struct PendingTrigger {
         var targetBeat: Double
@@ -326,15 +335,16 @@ public final class ClockManager: @unchecked Sendable {
 
     private let triggerLock = OSAllocatedUnfairLock<PendingTrigger?>(initialState: nil)
 
-    public init() {
+    /// `onsetHistory` feeds the audio-detected clock; pass the capture engine's history.
+    public init(onsetHistory: OnsetHistory = OnsetHistory()) {
         self.sources = [
             .abletonLink: AbletonLinkClockSource(),
-            .audioTap: TapAudioClockSource(),
+            .audioTap: AudioBeatClockSource(history: onsetHistory),
             .proDJLink: ProDJLinkClockSource()
         ]
     }
 
-    public func start(kind: ClockSourceKind = .abletonLink) {
+    public func start(kind: ClockSourceKind = .audioTap) {
         sources[activeKind]?.stop()
         activeKind = kind
         sources[activeKind]?.start()
@@ -368,6 +378,10 @@ public final class ClockManager: @unchecked Sendable {
 
     public func setManualBPM(_ bpm: Double) {
         sources[activeKind]?.setManualBPM(bpm)
+    }
+
+    public func scaleTempo(by factor: Double) {
+        sources[activeKind]?.scaleTempo(by: factor)
     }
 
     /// Queues a clip pad switch on the next beat-quantize boundary (or returns immediately if `.off`).

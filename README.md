@@ -6,7 +6,7 @@ An ultra-low-latency, 16-bit linear HDR live visual performance engine built nat
 
 - **Apple M4 Hardware ProRes Engine:** Automatically optimizes imported video clips into intra-frame **ProRes 422 LT/Proxy** (and **ProRes 4444** for alpha overlays) decoded directly into Unified Memory (`IOSurface` → `CVMetalTextureCache`) with zero CPU↔GPU copies and **Frame-0 bank pre-warming** for instantaneous 0-frame clip switching.
 - **Driverless Rekordbox Audio Reactivity:** Captures Rekordbox audio natively via macOS 14.2+ **CoreAudio Process Tap** (no BlackHole required) with optional hardware line-in support for standalone CDJ mixers. Runs lock-free `vDSP` 6-band FFT, onset flux, and a **Breakdown → Buildup → Drop** state machine.
-- **Exact Beat & BPM Sync:** Pluggable `ClockSource` architecture featuring **Ableton Link** (Rekordbox Performance Mode), audio/tap tempo with phase nudge, and **Pro DJ Link** UDP listener scaffolding for CDJs.
+- **Beat & BPM Sync:** follows the tempo of whatever Rekordbox is playing, detected from the audio (default), with tap tempo, ×2 / ÷2 and phase nudge as overrides. **Ableton Link** and **Pro DJ Link** (UDP scaffolding for CDJs) are available as alternative clocks.
 - **16-Bit Linear HDR Metal 3 Pipeline:** Dual-deck transitions/morphs (Crossfade, Luma Wipe, Liquid Displacement, Feedback Smear), multi-layer alpha + procedural audio-reactive overlays, ping-pong feedback trails, and modular **CRT / VHS Glitch / Liquid Warp / Beat Strobe / Kaleidoscope** shaders.
 - **EP-133 K.O. II Hybrid MIDI Performance:** Native CoreMIDI UMP engine with a built-in 4-Group K.O. II hardware profile (Latch clips, Toggle overlays, Momentary Punch-In FX with velocity expression), 1-click **MIDI Learn**, live raw MIDI monitor, and visual 3×4 pad mirror UI.
 - **Live Gig Hardening:** Dual-window output (Control Deck on MacBook, clean fullscreen `CAMetalLayer` on HDMI/projector), HDMI hot-plug recovery, `LIVE LOCK` mode (disables App Nap & background transcoding), and `.crtset` show presets.
@@ -29,12 +29,12 @@ open dist/CRT.app
 ```bash
 open Package.swift
 ```
-Select the **CRTApp** scheme (`My Mac`), press `⌘R` to run, or `⌘U` to run unit tests (`CRTCoreTests` & `CRTAudioTests`).
+Select the **CRTApp** scheme (`My Mac`), press `⌘R` to run, or `⌘U` to run unit tests (`CRTCoreTests`, `CRTAudioTests`, `CRTClockTests`).
 
 ### Option 3: CLI Build & Test
 ```bash
 swift run CRTApp
-swift test   # needs full Xcode: the Command Line Tools don't ship XCTest
+./Scripts/test.sh   # Swift Testing; works with full Xcode or just the Command Line Tools
 ```
 
 ## Control Deck Design
@@ -59,6 +59,27 @@ CRT_SNAPSHOT=/tmp/deck.png swift run -c release CRTApp
 
 The Metal preview renders black in snapshots; everything else is captured as drawn.
 
+## Beat Sync
+
+CRT's default clock (**clock: audio**) follows the tempo of the music it hears through the Rekordbox process tap or line-in. There's nothing to set up in Rekordbox, and it follows tempo changes between tracks by itself.
+
+- **Status** under the beat LEDs: `audio` (orange, following the music), `locking…` (no confident tempo yet), `hold` (breakdown or silence: keeps the last tempo and beat running), `tap` (you set the tempo).
+- **Locking** takes about 5 seconds of a steady beat. After a cut to a track with a different tempo, it switches within about 4–6 seconds, gliding the beat into place rather than jumping.
+- **Tempo range:** detected tempos are folded into **80–160 BPM**, which is exactly one octave, so every tempo has one place in it. 85 BPM hip-hop stays 85, 128 house stays 128, and 172 drum & bass reads as 86. Press **×2** or **÷2** to fix a half- or double-tempo reading; CRT keeps that choice while the groove continues.
+- **tap** sets tempo and beat immediately. CRT goes back to following the music as soon as the detected tempo agrees with your taps, or after it has clearly disagreed for 8 seconds.
+- **Beat 1 of the bar** isn't detected: the beat lights land on the beats, but the bar count starts wherever CRT locked. Use tap or nudge to line up the downbeat.
+
+How it works: the audio analyzer emits an onset-strength value every 256 samples ([`AudioAnalyzerDSP`](Sources/CRTAudio/AudioAnalyzerDSP.swift) → [`OnsetHistory`](Sources/CRTCore/OnsetHistory.swift)). Four times a second, [`TempoEstimator`](Sources/CRTClock/TempoEstimator.swift) autocorrelates the last 8 seconds, scores candidate tempos on up to eight beat multiples, and finds the beat phase. [`AudioBeatClockSource`](Sources/CRTClock/AudioBeatClockSource.swift) turns that into a steady beat clock.
+
+### Tempo bench
+
+Runs audio through the real analyzer and clock offline, with simulated time:
+
+```bash
+swift run -c release CRTTempoBench              # synthetic scenarios with known tempo (pass/fail)
+swift run -c release CRTTempoBench track.m4a    # detected tempo, second by second, for real files
+```
+
 ## Ableton Link
 
 Beat sync uses the [Ableton Link](https://github.com/Ableton/link) SDK (© Ableton AG), vendored as a git submodule in `Vendor/link` and licensed under **GPLv2-or-later**. Distributing a CRT build that includes Link requires either releasing CRT under a GPL-compatible licence or a proprietary licence from Ableton (link-devs@ableton.com).
@@ -77,7 +98,7 @@ Rekordbox's Link only works in one direction. The Link session has its own BPM, 
 
 Limits on Rekordbox's side: a deck can't follow Link when the BPM is outside its ±100% tempo range, or when DVS is in REL or ABS mode. Users report that Rekordbox sometimes gets a playing deck's downbeat wrong, so CRT's beat LEDs can be correct for the Link session but off from the track. Use CRT's phase nudge to line them up.
 
-**At gigs:** Link has no master, so any Link app on the same network (Ableton Live, a phone app) can change the session tempo, and Rekordbox decks with deck LINK on will follow it. Run the DJ laptop on its own network, or make sure nothing else on it has Link turned on. If Link misbehaves, switch CRT's clock to **tap / audio**; your decks aren't affected either way.
+**At gigs:** Link has no master, so any Link app on the same network (Ableton Live, a phone app) can change the session tempo, and Rekordbox decks with deck LINK on will follow it. Run the DJ laptop on its own network, or make sure nothing else on it has Link turned on. If Link misbehaves, switch CRT's clock back to **audio**; your decks aren't affected either way.
 
 Sources: [rekordbox FAQ: Ableton Link](https://rekordbox.com/en/support/faq/ableton-link), [Pioneer DJ community: Make Ableton Link bidirectional](https://community.pioneerdj.com/hc/en-us/community/posts/22976380697753/comments/22984247507993), [Pioneer DJ forums: Ableton Link sync issues](https://forums.pioneerdj.com/hc/fr/community/posts/9447177736729-Ableton-Link-Sync-Issues).
 

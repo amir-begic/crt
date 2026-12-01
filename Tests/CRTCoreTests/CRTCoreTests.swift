@@ -1,45 +1,61 @@
 import CRTCore
 import Foundation
-import XCTest
+import Testing
 
-final class CRTCoreTests: XCTestCase {
-    func testTripleBufferPublishesLatestSnapshotWithoutLoss() {
+@Suite struct CRTCoreTests {
+    @Test func tripleBufferPublishesLatestSnapshotWithoutLoss() {
         let buffer = TripleBuffer<Int>(initialValue: 0)
-        XCTAssertEqual(buffer.read(), 0)
+        #expect(buffer.read() == 0)
 
         buffer.publish(42)
         buffer.publish(99)
-        XCTAssertEqual(buffer.read(), 99)
+        #expect(buffer.read() == 99)
         // Reading again without new publish returns the latest front value
-        XCTAssertEqual(buffer.read(), 99)
+        #expect(buffer.read() == 99)
     }
 
-    func testEventRingBufferDropsOldestWhenFull() {
+    @Test func eventRingBufferDropsOldestWhenFull() {
         let ring = EventRingBuffer<Int>(capacity: 8)
         for i in 1...12 {
             ring.push(i)
         }
         var drained: [Int] = []
         ring.drain(into: &drained)
-        XCTAssertEqual(drained, [5, 6, 7, 8, 9, 10, 11, 12])
+        #expect(drained == [5, 6, 7, 8, 9, 10, 11, 12])
     }
 
-    func testBeatMathPlaybackRateAndQuantization() {
+    @Test func onsetHistoryReturnsNewestFramesInOrder() {
+        let history = OnsetHistory(capacity: 8)
+        for i in 0..<12 {
+            history.push(Float(i), frameTime: Double(i) * 0.01, frameRate: 100)
+        }
+        var out: [Float] = []
+        let info = history.copyNewest(maxFrames: 5, into: &out)
+        #expect(out == [7, 8, 9, 10, 11])
+        #expect(info.count == 5)
+        #expect(info.frameRate == 100)
+        #expect(abs(info.newestFrameTime - 0.11) < 1e-9)
+
+        history.reset()
+        #expect(history.copyNewest(maxFrames: 5, into: &out).count == 0)
+    }
+
+    @Test func beatMathPlaybackRateAndQuantization() {
         // 140 BPM live track with 128 BPM video clip
         let rate = BeatMath.playbackRate(liveBPM: 140.0, clipNativeBPM: 128.0)
-        XCTAssertEqual(rate, 140.0 / 128.0, accuracy: 0.0001)
+        #expect(abs(rate - 140.0 / 128.0) < 0.0001)
 
         // Clamped within 0.25x ... 4.0x
-        XCTAssertEqual(BeatMath.playbackRate(liveBPM: 180.0, clipNativeBPM: 20.0), 4.0)
-        XCTAssertEqual(BeatMath.playbackRate(liveBPM: 30.0, clipNativeBPM: 200.0), 0.25)
+        #expect(BeatMath.playbackRate(liveBPM: 180.0, clipNativeBPM: 20.0) == 4.0)
+        #expect(BeatMath.playbackRate(liveBPM: 30.0, clipNativeBPM: 200.0) == 0.25)
 
         // Quantization to next 1-bar (4 beats) boundary
-        XCTAssertEqual(BeatMath.nextQuantizedBeat(currentBeat: 5.2, grid: .oneBar), 8.0, accuracy: 0.0001)
-        XCTAssertEqual(BeatMath.nextQuantizedBeat(currentBeat: 5.2, grid: .oneBeat), 6.0, accuracy: 0.0001)
-        XCTAssertEqual(BeatMath.nextQuantizedBeat(currentBeat: 5.2, grid: .off), 5.2, accuracy: 0.0001)
+        #expect(abs(BeatMath.nextQuantizedBeat(currentBeat: 5.2, grid: .oneBar) - 8.0) < 0.0001)
+        #expect(abs(BeatMath.nextQuantizedBeat(currentBeat: 5.2, grid: .oneBeat) - 6.0) < 0.0001)
+        #expect(abs(BeatMath.nextQuantizedBeat(currentBeat: 5.2, grid: .off) - 5.2) < 0.0001)
     }
 
-    func testShaderEvaluationAppliesModulationAndPunchInBlackout() {
+    @Test func shaderEvaluationAppliesModulationAndPunchInBlackout() {
         var base = MasterShaderParams()
         base.crtIntensity = 0.2
         base.masterDimmer = 1.0
@@ -54,15 +70,15 @@ final class CRTCoreTests: XCTestCase {
         ]
 
         let boosted = base.evaluated(audio: audio, beat: .initial, routes: routes, activePunchIns: [.kaleidoscope: 0.8])
-        XCTAssertEqual(boosted.crtIntensity, 0.7, accuracy: 0.001)
-        XCTAssertEqual(boosted.kaleidoscopeSlices, 8.0, accuracy: 0.001)
+        #expect(abs(boosted.crtIntensity - 0.7) < 0.001)
+        #expect(abs(boosted.kaleidoscopeSlices - 8.0) < 0.001)
 
         // Blackout punch-in forces master dimmer to 0 regardless of modulation
         let blackout = base.evaluated(audio: audio, beat: .initial, routes: routes, activePunchIns: [.blackout: 1.0])
-        XCTAssertEqual(blackout.masterDimmer, 0.0, accuracy: 0.0001)
+        #expect(abs(blackout.masterDimmer) < 0.0001)
     }
 
-    func testShowPresetJSONRoundTrip() throws {
+    @Test func showPresetJSONRoundTrip() throws {
         var preset = ShowPreset(name: "Warehouse Peak Set")
         preset.clipSlots = [
             MediaSlot(padIndex: 0, displayName: "Tunnel Loop", sourcePath: "/tmp/tunnel.mov", nativeBPM: 132.0)
@@ -74,9 +90,9 @@ final class CRTCoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmpURL) }
 
         let loaded = try ShowPreset.load(from: tmpURL)
-        XCTAssertEqual(loaded.name, preset.name)
-        XCTAssertEqual(loaded.clipSlots.count, 1)
-        XCTAssertEqual(loaded.clipSlots.first?.displayName, "Tunnel Loop")
-        XCTAssertFalse(loaded.midiMappings.isEmpty)
+        #expect(loaded.name == preset.name)
+        #expect(loaded.clipSlots.count == 1)
+        #expect(loaded.clipSlots.first?.displayName == "Tunnel Loop")
+        #expect(!loaded.midiMappings.isEmpty)
     }
 }

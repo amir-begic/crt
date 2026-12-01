@@ -16,6 +16,8 @@ public enum AudioInputSourceKind: Equatable, Sendable {
 public final class CoreAudioCaptureEngine: @unchecked Sendable {
     public let analysisBuffer = TripleBuffer<AudioAnalysisSnapshot>(initialValue: .zero)
     public let textureBuffer = TripleBuffer<AudioTexturePayload>(initialValue: .empty)
+    /// Onset-strength history for the audio-detected beat clock.
+    public let onsetHistory = OnsetHistory()
 
     private let dsp = AudioAnalyzerDSP()
     private var activeSource: AudioInputSourceKind = .rekordboxProcessTap
@@ -32,7 +34,9 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
     public private(set) var isRunning: Bool = false
     public private(set) var statusMessage: String = "Idle"
 
-    public init() {}
+    public init() {
+        dsp.onsetHistory = onsetHistory
+    }
 
     deinit {
         stop()
@@ -41,6 +45,8 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
     public func start(source: AudioInputSourceKind = .rekordboxProcessTap) {
         stop()
         activeSource = source
+        // Frames are timed by their position before the newest one, so a gap would skew them.
+        onsetHistory.reset()
 
         switch source {
         case .rekordboxProcessTap:

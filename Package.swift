@@ -144,6 +144,12 @@ let package = Package(
             ]
         ),
 
+        // MARK: - Offline tempo-detection bench (`swift run -c release CRTTempoBench [file.wav]`)
+        .executableTarget(
+            name: "CRTTempoBench",
+            dependencies: ["CRTCore", "CRTAudio", "CRTClock"]
+        ),
+
         // MARK: - Tests
         .testTarget(
             name: "CRTCoreTests",

@@ -16,6 +16,7 @@ public final class LiveMonitorModel: ObservableObject {
     @Published public private(set) var beatInBar: Int = BeatSnapshot.initial.beatInBar
     @Published public private(set) var clockSource: ClockSourceKind = BeatSnapshot.initial.source
     @Published public private(set) var clockPeers: Int = 0
+    @Published public private(set) var clockSyncState: ClockSyncState = BeatSnapshot.initial.syncState
 
     /// Six band levels quantized to the meter's pixel resolution.
     @Published public private(set) var bands: [Float] = Array(repeating: 0, count: 6)
@@ -35,6 +36,7 @@ public final class LiveMonitorModel: ObservableObject {
         assign(\.beatInBar, beat.beatInBar)
         assign(\.clockSource, beat.source)
         assign(\.clockPeers, beat.peersConnected)
+        assign(\.clockSyncState, beat.syncState)
 
         let levels = [audio.subBass, audio.kick, audio.lowMid, audio.mid, audio.high, audio.air]
         assign(\.bands, levels.map { ($0 * Self.meterSteps).rounded() / Self.meterSteps })

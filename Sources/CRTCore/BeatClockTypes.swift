@@ -3,8 +3,22 @@ import Foundation
 /// Active timing authority feeding BPM & beat-grid phase to the visual engine.
 public enum ClockSourceKind: String, Codable, CaseIterable, Sendable {
     case abletonLink = "Ableton Link"
-    case audioTap    = "Tap / Audio"
+    /// Tempo detected from the music, with tap tempo as an override. Not persisted, so the
+    /// display name can change freely.
+    case audioTap    = "Audio"
     case proDJLink   = "Pro DJ Link"
+}
+
+/// How the audio-detected clock is currently tracking the music (shown under the beat LEDs).
+public enum ClockSyncState: String, Sendable, Equatable {
+    /// No confident tempo yet; running on the last known tempo.
+    case locking
+    /// Tempo and beat phase are following the detected beat.
+    case locked
+    /// Breakdown or silence: keeping the last tempo and phase.
+    case holding
+    /// Tap tempo or manual BPM is in charge until detection confidently disagrees.
+    case manual
 }
 
 /// Beat-quantization grid for clip triggers and transitions.
@@ -37,6 +51,8 @@ public struct BeatSnapshot: Sendable, Equatable {
     public var peersConnected: Int
     public var source: ClockSourceKind
     public var timestamp: Double
+    /// Tracking state of the audio-detected clock; `.manual` for clocks without detection.
+    public var syncState: ClockSyncState
 
     public static let initial = BeatSnapshot(
         bpm: 128.0,
@@ -59,7 +75,8 @@ public struct BeatSnapshot: Sendable, Equatable {
         isPlaying: Bool,
         peersConnected: Int,
         source: ClockSourceKind,
-        timestamp: Double
+        timestamp: Double,
+        syncState: ClockSyncState = .manual
     ) {
         self.bpm = bpm
         self.beatPosition = beatPosition
@@ -70,6 +87,7 @@ public struct BeatSnapshot: Sendable, Equatable {
         self.peersConnected = peersConnected
         self.source = source
         self.timestamp = timestamp
+        self.syncState = syncState
     }
 }
 

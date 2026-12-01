@@ -16,8 +16,9 @@ import os
 @MainActor
 public final class PerformanceEngineController: ObservableObject {
     // Subsystems
-    public let audioEngine = CoreAudioCaptureEngine()
-    public let clockManager = ClockManager()
+    public let audioEngine: CoreAudioCaptureEngine
+    /// Shares the audio engine's onset history so the default clock can follow the music's tempo.
+    public let clockManager: ClockManager
     public let cacheManager = ProResCacheManager()
     public let frameZeroCache = BankFrameZeroCache()
     public let midiEngine = KO2MIDIEngine()
@@ -40,7 +41,7 @@ public final class PerformanceEngineController: ObservableObject {
     public let monitor = LiveMonitorModel()
 
     @Published public var audioSourceKind: AudioInputSourceKind = .rekordboxProcessTap
-    @Published public var clockSourceKind: ClockSourceKind = .abletonLink
+    @Published public var clockSourceKind: ClockSourceKind = .audioTap
     @Published public var midiLearnTargetLabel: String? = nil
 
     @Published public var availableScreens: [NSScreen] = NSScreen.screens
@@ -89,6 +90,9 @@ public final class PerformanceEngineController: ObservableObject {
     private var screenObserver: NSObjectProtocol?
 
     public init() {
+        let audio = CoreAudioCaptureEngine()
+        self.audioEngine = audio
+        self.clockManager = ClockManager(onsetHistory: audio.onsetHistory)
         do {
             self.renderEngine = try MetalRenderEngine()
         } catch {
