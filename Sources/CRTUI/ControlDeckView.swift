@@ -285,6 +285,10 @@ public struct ControlDeckView: View {
         FaceplatePanel(index: "02", title: "pads · ep-133 k.o. ii", accessory: {
             HStack(spacing: S.s) {
                 MIDIDeviceLabel(monitor: engine.monitor)
+                if engine.activeGroup == .c {
+                    SettingsLink { Text("assign") }
+                        .buttonStyle(KeyButtonStyle(compact: true))
+                }
                 Button(showMIDIMonitor ? "hide log" : "midi log") { showMIDIMonitor.toggle() }
                     .buttonStyle(KeyButtonStyle(isLit: showMIDIMonitor, compact: true))
             }
@@ -424,14 +428,15 @@ public struct ControlDeckView: View {
             }
 
         case .c:
-            let fx = PunchInFXKind(rawValue: padIndex) ?? .crtOverdrive
+            let fx = engine.preset.punchInFX(forPad: padIndex)
             PadKey(
                 keyCap: keyCap,
                 title: fx.shortLabel.lowercased(),
                 subtitle: "hold",
                 thumbnailPath: nil,
                 isEmpty: false,
-                state: engine.activePunchIns[fx] != nil ? .lit : .idle
+                state: engine.activePunchIns[fx] != nil ? .lit : .idle,
+                pressure: engine.activePunchIns[fx]
             )
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -439,8 +444,21 @@ public struct ControlDeckView: View {
                     .onEnded { _ in engine.setPunchInFX(fx, active: false) }
             )
             .contextMenu {
-                Button("midi learn \(fx.shortLabel.lowercased())") {
-                    engine.armMIDILearn(for: .punchInFX(fx), mode: .momentary, label: fx.shortLabel)
+                Menu("assign effect") {
+                    ForEach(PunchInFXKind.allCases, id: \.self) { option in
+                        Button {
+                            engine.assignPunchIn(option, toPad: padIndex)
+                        } label: {
+                            if option == fx {
+                                Label(option.title.lowercased(), systemImage: "checkmark")
+                            } else {
+                                Text(option.title.lowercased())
+                            }
+                        }
+                    }
+                }
+                Button("midi learn pad \(keyCap)") {
+                    engine.armMIDILearn(for: .punchInPad(padIndex), mode: .momentary, label: "Punch Pad \(keyCap)")
                 }
             }
 
@@ -575,6 +593,8 @@ private struct PadKey: View {
     let thumbnailPath: String?
     let isEmpty: Bool
     let state: State
+    /// Pad pressure 0...1 while held (punch-ins); drawn as a meter along the bottom edge.
+    var pressure: Float? = nil
 
     private typealias P = CRTTheme.Palette
     private typealias T = CRTTheme.Typography
@@ -619,6 +639,19 @@ private struct PadKey: View {
             }
             .padding(CRTTheme.Space.s)
         }
+        .overlay(alignment: .bottomLeading) {
+            if let pressure, lit {
+                GeometryReader { geo in
+                    Rectangle()
+                        .fill(P.onOrange.opacity(0.55))
+                        .frame(width: geo.size.width * CGFloat(min(max(pressure, 0), 1)), height: 3)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                }
+                .padding(.horizontal, CRTTheme.Space.s)
+                .padding(.bottom, CRTTheme.Space.xs)
+                .accessibilityLabel("pressure \(Int(pressure * 100)) percent")
+            }
+        }
         .frame(maxWidth: .infinity, minHeight: CRTTheme.Size.padHeight, maxHeight: CRTTheme.Size.padMaxHeight)
         .overlay(
             RoundedRectangle(cornerRadius: CRTTheme.Radius.key)
@@ -636,21 +669,7 @@ private struct PadKey: View {
     /// dot sitting on the baseline instead.
     @ViewBuilder
     private var padNumber: some View {
-        if keyCap == "." {
-            Text("0")
-                .font(T.padNumber)
-                .hidden()
-                .overlay(alignment: .bottomLeading) {
-                    Circle()
-                        .frame(width: CRTTheme.Size.padDot, height: CRTTheme.Size.padDot)
-                        .padding(.bottom, CRTTheme.Size.padDot * 1.6)
-                        .padding(.leading, CRTTheme.Size.padDot * 0.6)
-                }
-                .accessibilityLabel("dot")
-        } else {
-            Text(keyCap)
-                .font(T.padNumber)
-        }
+        DotMatrixKeycap(keyCap: keyCap)
     }
 }
 

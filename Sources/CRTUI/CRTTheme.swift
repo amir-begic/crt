@@ -64,6 +64,8 @@ public enum CRTTheme {
         public static let value = FontFace.spaceMono(10)
         /// Key captions on group keys.
         public static let keycap = FontFace.spaceMono(13, bold: true)
+        /// Key numbers on the settings pad cards.
+        public static let settingsKeycap = FontFace.doto(20, weight: 900)
         /// Pad numbers, in the dot-matrix face.
         public static let padNumber = FontFace.doto(30, weight: 900)
         /// Large dot-matrix readouts inside display windows (BPM).
@@ -543,6 +545,34 @@ struct Fader: View {
         guard width > 0 else { return value }
         let t = Float(min(max(x / width, 0), 1))
         return range.lowerBound + t * (range.upperBound - range.lowerBound)
+    }
+}
+
+// MARK: - Dot-matrix keycap
+
+/// A K.O. II key number in the Doto face. Doto's period is a five-dot cross, so the "." key
+/// draws a single dot sitting on the baseline instead.
+struct DotMatrixKeycap: View {
+    let keyCap: String
+    var font: Font = CRTTheme.Typography.padNumber
+    var dotSize: CGFloat = CRTTheme.Size.padDot
+
+    var body: some View {
+        if keyCap == "." {
+            Text("0")
+                .font(font)
+                .hidden()
+                .overlay(alignment: .bottomLeading) {
+                    Circle()
+                        .frame(width: dotSize, height: dotSize)
+                        .padding(.bottom, dotSize * 1.6)
+                        .padding(.leading, dotSize * 0.6)
+                }
+                .accessibilityLabel("dot")
+        } else {
+            Text(keyCap)
+                .font(font)
+        }
     }
 }
 

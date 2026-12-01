@@ -7,7 +7,7 @@ An ultra-low-latency, 16-bit linear HDR live visual performance engine built nat
 - **Apple M4 Hardware ProRes Engine:** Automatically optimizes imported video clips into intra-frame **ProRes 422 LT/Proxy** (and **ProRes 4444** for alpha overlays) decoded directly into Unified Memory (`IOSurface` → `CVMetalTextureCache`) with zero CPU↔GPU copies and **Frame-0 bank pre-warming** for instantaneous 0-frame clip switching.
 - **Driverless Rekordbox Audio Reactivity:** Captures Rekordbox audio natively via macOS 14.2+ **CoreAudio Process Tap** (no BlackHole required) with optional hardware line-in support for standalone CDJ mixers. Runs lock-free `vDSP` 6-band FFT, onset flux, and a **Breakdown → Buildup → Drop** state machine.
 - **Beat & BPM Sync:** follows the tempo of whatever Rekordbox is playing, detected from the audio (default), with tap tempo, ×2 / ÷2 and phase nudge as overrides. **Ableton Link** and **Pro DJ Link** (UDP scaffolding for CDJs) are available as alternative clocks.
-- **16-Bit Linear HDR Metal 3 Pipeline:** Dual-deck transitions/morphs (Crossfade, Luma Wipe, Liquid Displacement, Feedback Smear), multi-layer alpha + procedural audio-reactive overlays, ping-pong feedback trails, and modular **CRT / VHS Glitch / Liquid Warp / Beat Strobe / Kaleidoscope** shaders.
+- **16-Bit Linear HDR Metal 3 Pipeline:** Dual-deck transitions/morphs (Crossfade, Luma Wipe, Liquid Displacement, Feedback Smear), alpha overlays, audio-reactive **glitch generators** (datamosh, bitcrush, pixel drip, sparkle, window cascade), ping-pong feedback trails, and modular **CRT / VHS Glitch / Liquid Warp / Beat Strobe / Glyph / Code (ASCII art) / Hue Flip** shaders.
 - **EP-133 K.O. II Hybrid MIDI Performance:** Native CoreMIDI UMP engine with a built-in 4-Group K.O. II hardware profile (Latch clips, Toggle overlays, Momentary Punch-In FX with velocity expression), 1-click **MIDI Learn**, live raw MIDI monitor, and visual 3×4 pad mirror UI.
 - **Live Gig Hardening:** Dual-window output (Control Deck on MacBook, clean fullscreen `CAMetalLayer` on HDMI/projector), HDMI hot-plug recovery, `LIVE LOCK` mode (disables App Nap & background transcoding), and `.crtset` show presets.
 
@@ -101,6 +101,17 @@ Limits on Rekordbox's side: a deck can't follow Link when the BPM is outside its
 **At gigs:** Link has no master, so any Link app on the same network (Ableton Live, a phone app) can change the session tempo, and Rekordbox decks with deck LINK on will follow it. Run the DJ laptop on its own network, or make sure nothing else on it has Link turned on. If Link misbehaves, switch CRT's clock back to **audio**; your decks aren't affected either way.
 
 Sources: [rekordbox FAQ: Ableton Link](https://rekordbox.com/en/support/faq/ableton-link), [Pioneer DJ community: Make Ableton Link bidirectional](https://community.pioneerdj.com/hc/en-us/community/posts/22976380697753/comments/22984247507993), [Pioneer DJ forums: Ableton Link sync issues](https://forums.pioneerdj.com/hc/fr/community/posts/9447177736729-Ableton-Link-Sync-Issues).
+
+## Punch-In Pads
+
+The 12 K.O. II Group C pads are momentary punch-ins: hold a pad to engage its effect, release to drop it. Each pad can hold any effect from a 13-effect library. Assign them in **Settings (⌘,)**, from the **assign** key in the pads panel, or by right-clicking a pad. Assignments are saved with the show preset, and MIDI keeps working because the K.O. II triggers pad slots (notes 60–71), not fixed effects.
+
+Pad pressure shapes the effect: velocity on the hit, then aftertouch while held if the K.O. II sends it. Most effects map pressure to intensity; Code maps it to character size. Pad velocity is off by default on the K.O. II: see the [setup guide](Docs/KO2_SETUP.md).
+
+Two of the effects turn the frame into text:
+
+- **Code:** the image redrawn as ASCII art. Each character cell picks the printable ASCII character whose shape best matches that patch of the image, so edges become `/`, `|`, `_` and `(` and the picture stays recognisable. Pressure sets the character size, from about 320 characters across (light touch) to about 80 (hard press) at 1080p.
+- **Glyph:** a glitchy glyph field in the image's colours; rows slip sideways on the beat and cells corrupt on snares.
 
 ## Third-Party Fonts
 

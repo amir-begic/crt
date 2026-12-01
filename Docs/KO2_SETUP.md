@@ -23,11 +23,13 @@ So your pads trigger visuals in `crt` without firing internal drum samples:
 | :--- | :--- | :--- |
 | **Group A** (12 Pads) | **Latch** (Optional Beat Quantize) | Instant switch to Video Clip `1–12` via active Morph Transition |
 | **Group B** (12 Pads) | **Toggle / Momentary** | Layer ProRes 4444 alpha overlays, logos, & procedural oscilloscopes |
-| **Group C** (12 Pads) | **Momentary Punch-In FX** | Hold to engage CRT Overdrive, VHS Glitch, Liquid Melt, Beat Strobe, Kaleidoscope, 1/8 Stutter, Invert Flash, Blackout |
+| **Group C** (12 Pads) | **Momentary Punch-In FX** | Hold to engage the effect assigned to the pad. Default: CRT Overdrive, VHS Tear, Glyph, Beat Strobe, Code (ASCII art), 1/8 and 1/16 Stutter, RGB Split, Hue Flip, Tunnel, Zoom, Blackout. Reassign any pad from the 13-effect library in **Settings (⌘,)** or the pad's right-click menu. |
 | **Group D** (12 Pads) | **Macros & Scenes** | Tap Tempo, Phase Nudge ±, Morph Mode Cycle, Auto-Energy Toggle, Instant Scene Recall |
 
 ## 3. Expression, Fader & Knobs Reality Check
 
-- **Velocity Expression:** Every Punch-In FX pad responds to **pad velocity** — tap gently for subtle texture or slam the pad for maximum intensity.
+- **Pad Pressure:** Punch-in pads respond to **pad velocity**, and to **aftertouch** while held if your firmware sends it. Most effects map pressure to intensity; **Code** maps it to character size (light touch = fine detail, hard press = big chunky characters). Settings (⌘,) shows what pressure does on each pad.
+  - **Turn pad velocity on:** it is **off by default** on the K.O. II, which then sends a fixed velocity. Press **SHIFT + ERASE** to open system settings, type **301** (`pad vel hi`, soft touch) or **302** (`pad vel lo`, vigorous playing), then **ENTER**.
+  - **Aftertouch:** the official guide doesn't say whether the pads send it. Hold a pad with the Control Deck's **MIDI log** open: `POLY AT` lines (per pad) or `CHAN AT` lines (all held pads) mean pressure follows you live while the pad is held.
 - **FX Knobs (OS 2.5+):** `CC 12` (FX Knob X) and `CC 13` (FX Knob Y) map directly to Master FX Macro X & Y in `crt`.
 - **Fader Note:** On stock EP-133 firmware, the physical fader primarily modulates internal audio engine parameters and may not emit user-assignable MIDI CC. Use **`crt`'s built-in MIDI Monitor + 1-Click MIDI Learn** to verify and bind any CC, Note, Velocity, or Aftertouch message your firmware sends—or pair with the Control Deck's trackpad fader / any secondary USB MIDI knob box.

@@ -52,10 +52,12 @@ public struct MetalFrameUniforms {
     public var glitchAmount: Float = 0
     public var liquidWarp: Float = 0.08
     public var chromaticAberration: Float = 0.004
-    public var kaleidoscopeSlices: Float = 0
+    public var glyphAmount: Float = 0
+    public var codeAmount: Float = 0
+    public var codeCellScale: Float = 2
 
     public var strobeIntensity: Float = 0
-    public var invertAmount: Float = 0
+    public var hueFlipAmount: Float = 0
     public var zoomPunch: Float = 0
     public var masterDimmer: Float = 1.0
 
@@ -340,9 +342,11 @@ public final class MetalRenderEngine: @unchecked Sendable {
         uniforms.glitchAmount = params.glitchAmount
         uniforms.liquidWarp = params.liquidWarp
         uniforms.chromaticAberration = params.chromaticAberration
-        uniforms.kaleidoscopeSlices = params.kaleidoscopeSlices
+        uniforms.glyphAmount = params.glyphAmount
+        uniforms.codeAmount = params.codeAmount
+        uniforms.codeCellScale = params.codeCellScale
         uniforms.strobeIntensity = params.strobeIntensity
-        uniforms.invertAmount = params.invertAmount
+        uniforms.hueFlipAmount = params.hueFlipAmount
         uniforms.zoomPunch = params.zoomPunch
         uniforms.masterDimmer = params.masterDimmer
         uniforms.macroX = params.macroX
@@ -383,7 +387,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
         }
         feedbackPingIndex = 1 - feedbackPingIndex
 
-        // Pass 3: Master FX Stack (CRT, VHS Glitch, Liquid Warp, Kaleidoscope, rolloff, sRGB encode) -> masterOutputTexture
+        // Pass 3: Master FX Stack (CRT, VHS Glitch, Liquid Warp, Code, Hue Flip, rolloff, sRGB encode) -> masterOutputTexture
         if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: masterOutputTexture) {
             enc.setRenderPipelineState(masterFXPipeline)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalFrameUniforms>.stride, index: 0)

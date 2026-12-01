@@ -8,13 +8,16 @@ struct CRTApp: App {
 
     var body: some Scene {
         // The Control Deck window is created by CRTAppDelegate (see makeControlDeckWindow).
-        Settings { EmptyView() }
+        // Settings (⌘,): punch-in pad assignments.
+        Settings {
+            PunchInSettingsView(engine: appDelegate.engine)
+        }
     }
 }
 
 @MainActor
 final class CRTAppDelegate: NSObject, NSApplicationDelegate {
-    private let engine = PerformanceEngineController()
+    let engine = PerformanceEngineController()
     private var controlDeckWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {

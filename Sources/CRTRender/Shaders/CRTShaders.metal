@@ -47,10 +47,12 @@ struct FrameUniforms {
     float glitchAmount;
     float liquidWarp;
     float chromaticAberration;
-    float kaleidoscopeSlices;
+    float glyphAmount;
+    float codeAmount;
+    float codeCellScale;
 
     float strobeIntensity;
-    float invertAmount;
+    float hueFlipAmount;
     float zoomPunch;
     float masterDimmer;
 
@@ -511,7 +513,7 @@ fragment float4 feedback_fragment(
     return float4(outCol, 1.0);
 }
 
-// MARK: - Pass 3: Master FX Stack (Liquid Warp, Kaleidoscope, Glitch, CRT Analog, Highlight Rolloff, sRGB Encode)
+// MARK: - Pass 3: Master FX Stack (Liquid Warp, Glitch, Code, CRT Analog, Hue Flip, Highlight Rolloff, sRGB Encode)
 
 static inline float2 applyCRTCurvature(float2 uv, float curvature) {
     if (curvature <= 0.0001) return uv;
@@ -540,6 +542,153 @@ static inline float3 linearToSRGB(float3 c) {
     return select(12.92 * c, 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, c > 0.0031308);
 }
 
+// MARK: - GLYPH punch-in
+
+// 5x6 bitmap glyphs, sorted by ink coverage (sparse -> dense) so brightness picks the glyph:
+//   space . : - ; ( + / < > _ = 1 { * x % 8 0 # $ @ and a solid block.
+// Bit (row * 5 + col) is set when the pixel is lit, row 0 at the top, col 0 on the left.
+constant uint kCodeGlyphs[23] = {
+    0x00000000u, 0x08000000u, 0x00400080u, 0x00003800u, 0x00220004u, 0x00821088u, 0x00023880u,
+    0x00111110u, 0x00820888u, 0x00222082u, 0x3E000000u, 0x000701C0u, 0x00E210C4u, 0x00C2188Cu,
+    0x000ABAA0u, 0x22A22A20u, 0x019D1173u, 0x00E8BA2Eu, 0x00E9D72Eu, 0x00AFABEAu, 0x08FA38BEu,
+    0x1C1EF62Eu, 0x3FFFFFFFu
+};
+
+// The scene as a glitchy glyph field: one glyph per cell picked by brightness, drawn in the cell's own
+// hue. Rows slip sideways like a scrolling terminal on 16ths (more on kicks and drops), and random
+// cells corrupt into pink/cyan glyphs on snares and hats.
+static inline float3 glyphField(
+    float2 fragPx, constant FrameUniforms& u, texture2d<float> sceneTex, sampler s
+) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    float scale = max(1.0, floor(res.y / 540.0));        // glyph pixel size: 2 at 1080p
+    float2 cellPx = float2(6.0, 8.0) * scale;            // 5x6 glyph + 1 px gap + 2 px leading
+    float step16 = floor(u.beatPosition * 4.0);
+    float2 gridCell = floor(fragPx / cellPx);
+    float2 cell = gridCell;
+
+    float slipChance = 0.10 + u.kickOnset * 0.25 + u.dropImpulse * 0.40;
+    if (hash12(float2(cell.y, step16)) < slipChance) {
+        cell.x += floor((hash12(float2(cell.y, step16 + 3.0)) - 0.5) * 24.0);
+    }
+
+    float3 c = sceneTex.sample(s, (cell + 0.5) * cellPx / res).rgb;
+    float l = pow(saturate(luminance(c)), 1.0 / 2.2);
+    int idx = clamp(int(l * 22.0 + 0.5), 0, 22);
+
+    float corruptChance = 0.04 + u.snareOnset * 0.15 + u.hiHatOnset * 0.05 + u.dropImpulse * 0.2;
+    float corruptRoll = hash12(cell + step16 * 7.13);
+    bool corrupted = corruptRoll < corruptChance;
+    if (corrupted) {
+        idx = 1 + int(hash12(cell * 1.7 + step16) * 21.0);
+    }
+
+    float2 local = fragPx - gridCell * cellPx;
+    int gx = int(local.x / scale);
+    int gy = int(local.y / scale);
+    bool lit = gx < 5 && gy < 6 && ((kCodeGlyphs[idx] >> uint(gy * 5 + gx)) & 1u) != 0u;
+    if (!lit) {
+        return float3(0.003, 0.002, 0.006);
+    }
+
+    float3 ink;
+    if (corrupted) {
+        ink = srgbToLinear(corruptRoll < corruptChance * 0.5 ? float3(1.0, 0.122, 0.557) : float3(0.094, 0.906, 1.0));
+    } else {
+        float peak = max(c.r, max(c.g, c.b));
+        float3 hue = peak > 1e-4 ? c / peak : float3(1.0);
+        ink = mix(float3(1.0), hue, 0.8) * mix(0.18, 1.15, l);
+    }
+    return ink;
+}
+
+// MARK: - CODE punch-in: ASCII art
+
+// 52 printable ASCII characters as 5x6 bitmaps (same bit layout as kCodeGlyphs):
+//    .,'`-_=:;!|/\()[]<>^v~+*xocilrnu7LTYJ%&#@08OMWNHBE$
+constant int kAsciiGlyphCount = 52;
+constant uint kAsciiGlyphs[52] = {
+    0x00000000u, 0x08000000u, 0x04400000u, 0x00000084u, 0x00000082u, 0x00003C00u, 0x3E000000u,
+    0x000F83E0u, 0x00400080u, 0x00220080u, 0x08021084u, 0x08421084u, 0x02222110u, 0x20820841u,
+    0x10410888u, 0x04442082u, 0x1C21084Eu, 0x1C84210Eu, 0x00820888u, 0x00222082u, 0x00004544u,
+    0x08A8C400u, 0x0006C800u, 0x084F9080u, 0x000ABAA0u, 0x22A22A20u, 0x1D18B800u, 0x3C10F800u,
+    0x1C421804u, 0x1C421086u, 0x0219B400u, 0x2318BC00u, 0x3D18C400u, 0x0842221Fu, 0x3E108421u,
+    0x0842109Fu, 0x08421151u, 0x0C94211Cu, 0x019D1173u, 0x2C9A9926u, 0x00AFABEAu, 0x1C16F62Eu,
+    0x1D19D72Eu, 0x1D18BA2Eu, 0x1D18C62Eu, 0x2318D771u, 0x23BAC631u, 0x231CD671u, 0x2318FE31u,
+    0x1F18BE2Fu, 0x3E10BC3Fu, 0x08FA38BEu
+};
+
+// The scene redrawn as ASCII art that still reads as the image. Each 6x8 cell samples the scene on
+// the character's 5x6 grid and picks the ASCII character that best matches the patch: by shape
+// (Hamming distance to the patch thresholded at its mean) where the patch has contrast, and by ink
+// density where it is flat. Characters take the cell's average colour, with brightness scaled so
+// the cell's overall brightness matches the source.
+static inline float3 asciiCode(
+    float2 fragPx, constant FrameUniforms& u, texture2d<float> sceneTex, sampler s
+) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    // Glyph pixel size from pad pressure (1...4 at 1080p, scaled with resolution, whole pixels).
+    float scale = max(1.0, round(max(u.codeCellScale, 1.0) * res.y / 1080.0));
+    float2 cellPx = float2(6.0, 8.0) * scale;
+    float2 cellOrigin = floor(fragPx / cellPx) * cellPx;
+
+    float lum[30];
+    float3 rgbSum = float3(0.0);
+    float sum = 0.0;
+    float lo = 1.0;
+    float hi = 0.0;
+    for (int r = 0; r < 6; r++) {
+        for (int c = 0; c < 5; c++) {
+            float2 p = cellOrigin + float2((float(c) + 0.5) / 5.0, (float(r) + 0.5) / 6.0) * cellPx;
+            float3 rgb = sceneTex.sample(s, p / res).rgb;
+            float l = pow(saturate(luminance(rgb)), 1.0 / 2.2);
+            lum[r * 5 + c] = l;
+            rgbSum += rgb;
+            sum += l;
+            lo = min(lo, l);
+            hi = max(hi, l);
+        }
+    }
+    float mean = sum / 30.0;
+    uint pattern = 0u;
+    for (int i = 0; i < 30; i++) {
+        if (lum[i] > mean) {
+            pattern |= 1u << uint(i);
+        }
+    }
+
+    // Only real edges get shape-matched; gentle gradients use the density ramp, which reads cleaner.
+    float contrast = smoothstep(0.12, 0.35, hi - lo);
+    float targetInk = mean * 20.0;                       // the densest characters light ~20 pixels
+    uint best = 0u;
+    float bestScore = 1e9;
+    for (int g = 0; g < kAsciiGlyphCount; g++) {
+        uint bits = kAsciiGlyphs[g];
+        float shapeError = float(popcount(bits ^ pattern));
+        float densityError = abs(float(popcount(bits)) - targetInk);
+        float score = shapeError * contrast + densityError * (1.2 - 0.6 * contrast);
+        if (score < bestScore) {
+            bestScore = score;
+            best = bits;
+        }
+    }
+
+    float2 local = fragPx - cellOrigin;
+    int gx = int(local.x / scale);
+    int gy = int(local.y / scale);
+    bool lit = gx < 5 && gy < 6 && ((best >> uint(gy * 5 + gx)) & 1u) != 0u;
+    if (!lit) {
+        return float3(0.002, 0.002, 0.003);
+    }
+
+    float3 avg = rgbSum / 30.0;
+    float peak = max(avg.r, max(avg.g, avg.b));
+    float3 hue = peak > 1e-4 ? avg / peak : float3(1.0);
+    float inkCount = max(float(popcount(best)), 1.0);
+    float brightness = clamp(luminance(avg) * 48.0 / inkCount, 0.0, 1.3);   // 48 px per cell
+    return mix(float3(1.0), hue, 0.75) * brightness;
+}
+
 fragment float4 master_fx_fragment(
     VertexOut in [[stage_in]],
     constant FrameUniforms& u [[buffer(0)]],
@@ -557,17 +706,6 @@ fragment float4 master_fx_fragment(
     // 2. Beat / Kick Zoom Punch
     if (u.zoomPunch > 0.0001) {
         uv = (uv - 0.5) / (1.0 + u.zoomPunch) + 0.5;
-    }
-
-    // 3. Kaleidoscope Mirror Fold (K.O. II Punch-In FX)
-    if (u.kaleidoscopeSlices >= 2.0) {
-        float2 c = uv - 0.5;
-        float r = length(c);
-        float a = atan2(c.y, c.x);
-        float slice = 6.2831853 / u.kaleidoscopeSlices;
-        a = fmod(a + 6.2831853, slice);
-        a = abs(a - slice * 0.5);
-        uv = float2(cos(a), sin(a)) * r + 0.5;
     }
 
     // 4. Audio-Reactive Liquid Displacement Warp
@@ -608,6 +746,15 @@ fragment float4 master_fx_fragment(
         col += bright * u.bloomAmount * 0.85;
     }
 
+    // 7b. Text punch-ins, before CRT so scanlines land on them.
+    //     GLYPH: glitchy glyph field. CODE: shape-matched ASCII art of the image.
+    if (u.glyphAmount > 0.001) {
+        col = mix(col, glyphField(in.position.xy, u, sceneTex, linSamp), u.glyphAmount);
+    }
+    if (u.codeAmount > 0.001) {
+        col = mix(col, asciiCode(in.position.xy, u, sceneTex, linSamp), u.codeAmount);
+    }
+
     // 8. Analog CRT Scanlines, RGB Aperture Grille, Hum Bar & Vignette
     if (u.crtIntensity > 0.001) {
         float scan = 0.84 + 0.16 * sin(uv.y * u.scanlineDensity * 3.14159265);
@@ -635,12 +782,16 @@ fragment float4 master_fx_fragment(
         col += grain;
     }
 
-    // 10. Beat Strobe & Invert Flash (K.O. II Punch-In FX)
+    // 10. Beat Strobe & Hue Flip (K.O. II Punch-In FX)
     if (u.strobeIntensity > 0.001) {
         col = mix(col, float3(2.2), u.strobeIntensity);
     }
-    if (u.invertAmount > 0.001) {
-        col = mix(col, max(float3(1.0) - saturate(col), float3(0.0)), u.invertAmount);
+    if (u.hueFlipAmount > 0.001) {
+        // Complementary colours at the same luminance: 2Y - c keeps Y exactly, so dark stays dark
+        // (a plain 1 - c invert turned dark scenes into a blinding white frame).
+        float y = luminance(col);
+        float3 flipped = max(2.0 * y - col, float3(0.0));
+        col = mix(col, flipped, u.hueFlipAmount);
     }
 
     // 11. Highlight rolloff + Master Dimmer (Blackout) in linear light, then sRGB encode

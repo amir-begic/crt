@@ -69,9 +69,11 @@ import Testing
             ModulationRoute(source: .kickOnset, target: .crtIntensity, amount: 0.5)
         ]
 
-        let boosted = base.evaluated(audio: audio, beat: .initial, routes: routes, activePunchIns: [.kaleidoscope: 0.8])
+        let boosted = base.evaluated(audio: audio, beat: .initial, routes: routes, activePunchIns: [.code: 0.8])
         #expect(abs(boosted.crtIntensity - 0.7) < 0.001)
-        #expect(abs(boosted.kaleidoscopeSlices - 8.0) < 0.001)
+        // Code is a full replacement; pad pressure sets the character size instead (0.8 -> size 4).
+        #expect(abs(boosted.codeAmount - 1.0) < 0.001)
+        #expect(boosted.codeCellScale == 4.0)
 
         // Blackout punch-in forces master dimmer to 0 regardless of modulation
         let blackout = base.evaluated(audio: audio, beat: .initial, routes: routes, activePunchIns: [.blackout: 1.0])

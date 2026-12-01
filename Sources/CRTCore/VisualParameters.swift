@@ -63,19 +63,22 @@ public enum ProceduralGeneratorKind: Int32, Codable, CaseIterable, Sendable {
     }
 }
 
-/// 12 momentary "Punch-In FX" mapped by default to K.O. II Group C pads.
+/// Library of momentary "Punch-In FX". Any of them can be assigned to any of the 12 K.O. II
+/// Group C pads (see `ShowPreset.punchInPads`); raw values are stable for presets and MIDI.
 public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
+    // Declaration order is the order shown in the assignment menus.
     case crtOverdrive         = 0
     case vhsGlitch            = 1
+    case chromaticSplit       = 7
     case liquidMelt           = 2
+    case zoomPunch            = 10
+    case feedbackTunnel       = 9
+    case code                 = 12  // ASCII art approximation of the image
+    case glyph                = 4   // glitchy glyph field (was the first "code" effect; before that kaleidoscope)
+    case hueFlip              = 8   // was invertFlash
     case beatStrobe           = 3
-    case kaleidoscope         = 4
     case beatStutterEighth    = 5
     case beatStutterSixteenth = 6
-    case chromaticSplit       = 7
-    case invertFlash          = 8
-    case feedbackTunnel       = 9
-    case zoomPunch            = 10
     case blackout             = 11
 
     public var shortLabel: String {
@@ -84,16 +87,79 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
         case .vhsGlitch:            return "VHS TEAR"
         case .liquidMelt:           return "LIQUID"
         case .beatStrobe:           return "STROBE"
-        case .kaleidoscope:         return "KALEIDO"
+        case .glyph:                return "GLYPH"
+        case .code:                 return "CODE"
         case .beatStutterEighth:    return "1/8 STUT"
         case .beatStutterSixteenth: return "1/16 STUT"
         case .chromaticSplit:       return "RGB SPLT"
-        case .invertFlash:          return "INVERT"
+        case .hueFlip:              return "HUE FLIP"
         case .feedbackTunnel:       return "TUNNEL"
         case .zoomPunch:            return "ZOOM"
         case .blackout:             return "BLACKOUT"
         }
     }
+
+    /// Full name for menus and settings.
+    public var title: String {
+        switch self {
+        case .crtOverdrive:         return "CRT overdrive"
+        case .vhsGlitch:            return "VHS tear"
+        case .liquidMelt:           return "Liquid melt"
+        case .beatStrobe:           return "Beat strobe"
+        case .glyph:                return "Glyph field"
+        case .code:                 return "Code (ASCII art)"
+        case .beatStutterEighth:    return "Stutter 1/8"
+        case .beatStutterSixteenth: return "Stutter 1/16"
+        case .chromaticSplit:       return "RGB split"
+        case .hueFlip:              return "Hue flip"
+        case .feedbackTunnel:       return "Feedback tunnel"
+        case .zoomPunch:            return "Zoom punch"
+        case .blackout:             return "Blackout"
+        }
+    }
+
+    /// One-line description for the settings window.
+    public var summary: String {
+        switch self {
+        case .crtOverdrive:         return "Heavy scanlines, curvature and phosphor bloom"
+        case .vhsGlitch:            return "Tape tears, snow and colour bleed"
+        case .liquidMelt:           return "The image warps like liquid"
+        case .beatStrobe:           return "White flash on every 8th note"
+        case .glyph:                return "Glitchy glyph field, rows slip on the beat"
+        case .code:                 return "The image redrawn as shape-matched ASCII art"
+        case .beatStutterEighth:    return "Clips loop 1/8-note slices"
+        case .beatStutterSixteenth: return "Clips loop 1/16-note slices"
+        case .chromaticSplit:       return "Wide red/blue channel split"
+        case .hueFlip:              return "Complementary colours, brightness kept"
+        case .feedbackTunnel:       return "Zooming, rotating feedback trails"
+        case .zoomPunch:            return "Punch the image in"
+        case .blackout:             return "Master output to black"
+        }
+    }
+
+    /// What pad pressure (velocity, then aftertouch while held) does for this effect.
+    public var pressureBehaviour: String {
+        switch self {
+        case .code:                                   return "pressure → character size"
+        case .beatStutterEighth, .beatStutterSixteenth: return "pressure → colour split"
+        case .blackout:                               return "pressure → none"
+        default:                                      return "pressure → intensity"
+        }
+    }
+
+    /// CODE character size for a pad pressure 0...1: glyph pixel size 1...4 at 1080p, in whole
+    /// steps so characters stay crisp (about 320, 160, 107 or 80 characters across).
+    public static func codeCellScale(pressure: Float) -> Float {
+        let p = min(max(pressure, 0), 1)
+        return Float(1 + min(3, Int(p * 4)))
+    }
+
+    /// Default Group C pad layout (pad index 0...11 = K.O. II keys 1...ENT order used by the app).
+    public static let defaultPadLayout: [PunchInFXKind] = [
+        .crtOverdrive, .vhsGlitch, .glyph, .beatStrobe,
+        .code, .beatStutterEighth, .beatStutterSixteenth, .chromaticSplit,
+        .hueFlip, .feedbackTunnel, .zoomPunch, .blackout
+    ]
 }
 
 /// Modulation source signal available in the audio/beat modulation matrix.
@@ -179,9 +245,11 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
     public var glitchAmount: Float = 0.0
     public var liquidWarp: Float = 0.08
     public var chromaticAberration: Float = 0.004
-    public var kaleidoscopeSlices: Float = 0.0   // 0 = off, 4/6/8 = mirror folds
+    public var glyphAmount: Float = 0.0          // GLYPH punch-in: 0 = off, 1 = full glyph field
+    public var codeAmount: Float = 0.0           // CODE punch-in: 0 = off, 1 = full ASCII art
+    public var codeCellScale: Float = 2.0        // CODE glyph pixel size at 1080p (1 = finest ... 4 = chunkiest)
     public var strobeIntensity: Float = 0.0
-    public var invertAmount: Float = 0.0
+    public var hueFlipAmount: Float = 0.0        // HUE FLIP punch-in: complementary colours, same luminance
     public var zoomPunch: Float = 0.0
 
     // Performance macros
@@ -237,15 +305,19 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
             case .beatStrobe:
                 let pulse = BeatMath.beatPulse(beatPosition: beat.beatPosition, division: 0.5, sharpness: 6.0)
                 out.strobeIntensity = max(out.strobeIntensity, pulse * v)
-            case .kaleidoscope:
-                out.kaleidoscopeSlices = max(out.kaleidoscopeSlices, v > 0.65 ? 8.0 : 6.0)
+            case .glyph:
+                out.glyphAmount = max(out.glyphAmount, v)
+            case .code:
+                // Pressure sets character size: light = fine detail, hard = big chunky characters.
+                out.codeAmount = 1.0
+                out.codeCellScale = PunchInFXKind.codeCellScale(pressure: v)
             case .beatStutterEighth, .beatStutterSixteenth:
                 // Stutter transport is handled by the deck clock; add subtle visual crispness
                 out.chromaticAberration = min(0.05, out.chromaticAberration + 0.008 * v)
             case .chromaticSplit:
                 out.chromaticAberration = min(0.06, out.chromaticAberration + 0.032 * v)
-            case .invertFlash:
-                out.invertAmount = max(out.invertAmount, v)
+            case .hueFlip:
+                out.hueFlipAmount = max(out.hueFlipAmount, v)
             case .feedbackTunnel:
                 out.feedbackDecay = max(out.feedbackDecay, 0.88 * v)
                 out.feedbackZoom = max(out.feedbackZoom, 0.032 * v)
@@ -269,7 +341,9 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
         out.liquidWarp = clamp(out.liquidWarp, 0, 1)
         out.chromaticAberration = clamp(out.chromaticAberration, 0, 0.08)
         out.strobeIntensity = clamp(out.strobeIntensity, 0, 1)
-        out.invertAmount = clamp(out.invertAmount, 0, 1)
+        out.hueFlipAmount = clamp(out.hueFlipAmount, 0, 1)
+        out.codeAmount = clamp(out.codeAmount, 0, 1)
+        out.glyphAmount = clamp(out.glyphAmount, 0, 1)
         out.zoomPunch = clamp(out.zoomPunch, 0, 0.5)
         out.masterDimmer = clamp(out.masterDimmer, 0, 1)
 
@@ -320,4 +394,46 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
         ModulationRoute(source: .energy, target: .bloomAmount, amount: 0.35),
         ModulationRoute(source: .dropImpulse, target: .chromaticAberration, amount: 0.60),
     ]
+}
+
+// MARK: - Tolerant preset decoding
+
+extension MasterShaderParams {
+    /// Decodes key by key, keeping the default for anything missing or unreadable, so `.crtset`
+    /// presets survive parameter changes: renamed or removed keys (e.g. the old
+    /// `kaleidoscopeSlices` / `invertAmount`) are ignored and new ones fall back to defaults.
+    public init(from decoder: Decoder) throws {
+        self.init()
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func read<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            (try? container.decodeIfPresent(T.self, forKey: key)) ?? fallback
+        }
+        crossfader = read(.crossfader, crossfader)
+        morphMode = read(.morphMode, morphMode)
+        overlayOpacity = read(.overlayOpacity, overlayOpacity)
+        overlayBlendMode = read(.overlayBlendMode, overlayBlendMode)
+        proceduralKind = read(.proceduralKind, proceduralKind)
+        proceduralOpacity = read(.proceduralOpacity, proceduralOpacity)
+        proceduralBlendMode = read(.proceduralBlendMode, proceduralBlendMode)
+        feedbackDecay = read(.feedbackDecay, feedbackDecay)
+        feedbackZoom = read(.feedbackZoom, feedbackZoom)
+        feedbackRotation = read(.feedbackRotation, feedbackRotation)
+        crtIntensity = read(.crtIntensity, crtIntensity)
+        scanlineDensity = read(.scanlineDensity, scanlineDensity)
+        curvature = read(.curvature, curvature)
+        bloomAmount = read(.bloomAmount, bloomAmount)
+        glitchAmount = read(.glitchAmount, glitchAmount)
+        liquidWarp = read(.liquidWarp, liquidWarp)
+        chromaticAberration = read(.chromaticAberration, chromaticAberration)
+        glyphAmount = read(.glyphAmount, glyphAmount)
+        codeAmount = read(.codeAmount, codeAmount)
+        codeCellScale = read(.codeCellScale, codeCellScale)
+        strobeIntensity = read(.strobeIntensity, strobeIntensity)
+        hueFlipAmount = read(.hueFlipAmount, hueFlipAmount)
+        zoomPunch = read(.zoomPunch, zoomPunch)
+        macroX = read(.macroX, macroX)
+        macroY = read(.macroY, macroY)
+        masterDimmer = read(.masterDimmer, masterDimmer)
+        autoEnergyReactivity = read(.autoEnergyReactivity, autoEnergyReactivity)
+    }
 }

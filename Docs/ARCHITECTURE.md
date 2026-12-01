@@ -30,5 +30,5 @@
      1. Dual-deck YCbCr → Linear RGB + Video-to-Video Morph (Crossfade, Luma Wipe, Liquid Displacement, Feedback Smear).
      2. Multi-layer Overlay Compositor (ProRes 4444 alpha + 8 GPU blend modes + procedural audio-reactive Metal generators).
      3. Ping-Pong Feedback Buffer.
-     4. Master FX Post-Processing (CRT/Analog phosphor + scanlines + halation, VHS Glitch, Liquid Warp, Beat Strobe/Kaleidoscope).
+     4. Master FX Post-Processing (CRT/Analog phosphor + scanlines + halation, VHS Glitch, Liquid Warp, Beat Strobe, Code glyphs, Hue Flip).
      5. Tone-map & zero-copy blit to External HDMI `CAMetalLayer` and downscaled SwiftUI preview.

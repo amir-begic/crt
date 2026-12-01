@@ -57,6 +57,9 @@ public final class PerformanceEngineController: ObservableObject {
         var crossfadeCurrent: Float = 0.0
         var autoTransitionBeats: Double = 1.0
         var activePunchIns: [PunchInFXKind: Float] = [:]
+        /// Effect each held Group C pad started, so a note-off releases exactly that effect even
+        /// if the pad was reassigned while held.
+        var heldPadFX: [Int: PunchInFXKind] = [:]
         var activeClipPad: Int? = nil
         var activeOverlayPad: Int? = nil
         var speedMultiplier: Double = 1.0
@@ -347,6 +350,21 @@ public final class PerformanceEngineController: ObservableObject {
         }
     }
 
+    /// Assigns a punch-in effect to a Group C pad (0...11).
+    public func assignPunchIn(_ fx: PunchInFXKind, toPad pad: Int) {
+        guard (0..<12).contains(pad) else { return }
+        commitPresetEdit { preset in
+            if preset.punchInPads.count != 12 {
+                preset.punchInPads = (0..<12).map { preset.punchInFX(forPad: $0) }
+            }
+            preset.punchInPads[pad] = fx
+        }
+    }
+
+    public func resetPunchInPads() {
+        commitPresetEdit { $0.punchInPads = PunchInFXKind.defaultPadLayout }
+    }
+
     public func recallScene(_ padIndex: Int) {
         guard let scene = preset.scenes.first(where: { $0.padIndex == padIndex }) else { return }
         preset.shaderParams = scene.shaderParams
@@ -558,15 +576,42 @@ public final class PerformanceEngineController: ObservableObject {
                 if case .punchInFX(let fx) = map.action {
                     bridgeLock.withLock { $0.activePunchIns.removeValue(forKey: fx) }
                 }
+                if case .punchInPad(let pad) = map.action {
+                    bridgeLock.withLock { state in
+                        if let fx = state.heldPadFX.removeValue(forKey: pad) {
+                            state.activePunchIns.removeValue(forKey: fx)
+                        }
+                    }
+                }
             }
             return
         }
 
-        // Poly/Channel Aftertouch modulates active Punch-In FX pressure dynamically
+        // Aftertouch updates the pressure of held punch-ins live. Poly aftertouch carries the pad's
+        // note, so it only changes that pad's effect; channel aftertouch changes every held effect.
         if event.kind == .polyAftertouch || event.kind == .channelAftertouch {
+            let pressure = max(0.15, event.value)
             bridgeLock.withLock { state in
-                for key in state.activePunchIns.keys {
-                    state.activePunchIns[key] = max(0.15, event.value)
+                if event.kind == .channelAftertouch {
+                    for key in state.activePunchIns.keys {
+                        state.activePunchIns[key] = pressure
+                    }
+                    return
+                }
+                for map in mappings where map.kind == .noteOn && map.number == event.number {
+                    if let ch = map.channel, ch != event.channel { continue }
+                    switch map.action {
+                    case .punchInPad(let pad):
+                        if let fx = state.heldPadFX[pad], state.activePunchIns[fx] != nil {
+                            state.activePunchIns[fx] = pressure
+                        }
+                    case .punchInFX(let fx):
+                        if state.activePunchIns[fx] != nil {
+                            state.activePunchIns[fx] = pressure
+                        }
+                    default:
+                        break
+                    }
                 }
             }
             return
@@ -588,6 +633,12 @@ public final class PerformanceEngineController: ObservableObject {
                 }
             case .punchInFX(let fx):
                 bridgeLock.withLock { $0.activePunchIns[fx] = max(0.2, event.value) }
+            case .punchInPad(let pad):
+                bridgeLock.withLock { state in
+                    let fx = state.preset.punchInFX(forPad: pad)
+                    state.activePunchIns[fx] = max(0.2, event.value)
+                    state.heldPadFX[pad] = fx
+                }
             case .recallScene(let scenePad):
                 Task { @MainActor [weak self] in
                     self?.recallScene(scenePad)

@@ -88,7 +88,8 @@ public enum MIDIMessageKind: String, Codable, Equatable, Sendable {
 public enum MIDIControlAction: Codable, Equatable, Hashable, Sendable {
     case triggerClipPad(Int)           // 0...11
     case toggleOverlayPad(Int)         // 0...11
-    case punchInFX(PunchInFXKind)      // Momentary hold FX
+    case punchInFX(PunchInFXKind)      // Momentary hold FX (a fixed effect)
+    case punchInPad(Int)               // Momentary hold of Group C pad 0...11, whichever effect is assigned
     case recallScene(Int)              // 0...11
     case crossfader
     case macroX
@@ -168,6 +169,8 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
     public var shaderParams: MasterShaderParams
     public var modulationRoutes: [ModulationRoute]
     public var midiMappings: [MIDIMapping]
+    /// Which punch-in effect each Group C pad (0...11) triggers. Swappable in Settings.
+    public var punchInPads: [PunchInFXKind]
 
     public init(
         id: UUID = UUID(),
@@ -179,7 +182,8 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
         scenes: [SceneSnapshot] = [],
         shaderParams: MasterShaderParams = MasterShaderParams(),
         modulationRoutes: [ModulationRoute] = MasterShaderParams.defaultRoutes,
-        midiMappings: [MIDIMapping] = ShowPreset.defaultKO2Mappings()
+        midiMappings: [MIDIMapping] = ShowPreset.defaultKO2Mappings(),
+        punchInPads: [PunchInFXKind] = PunchInFXKind.defaultPadLayout
     ) {
         self.id = id
         self.name = name
@@ -191,6 +195,14 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
         self.shaderParams = shaderParams
         self.modulationRoutes = modulationRoutes
         self.midiMappings = midiMappings
+        self.punchInPads = punchInPads
+    }
+
+    /// The effect assigned to a Group C pad, falling back to the default layout.
+    public func punchInFX(forPad pad: Int) -> PunchInFXKind {
+        if punchInPads.indices.contains(pad) { return punchInPads[pad] }
+        let defaults = PunchInFXKind.defaultPadLayout
+        return defaults[((pad % defaults.count) + defaults.count) % defaults.count]
     }
 
     /// Generates the default Teenage Engineering EP-133 K.O. II 4-group mapping:
@@ -220,13 +232,13 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
                 action: .toggleOverlayPad(i)
             ))
         }
-        for fx in PunchInFXKind.allCases {
+        for pad in 0..<12 {
             list.append(MIDIMapping(
                 channel: nil,
                 kind: .noteOn,
-                number: UInt8(60 + fx.rawValue),
+                number: UInt8(60 + pad),
                 mode: .momentary,
-                action: .punchInFX(fx)
+                action: .punchInPad(pad)
             ))
         }
         for i in 0..<8 {
@@ -266,5 +278,33 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(ShowPreset.self, from: data)
+    }
+}
+
+// MARK: - Tolerant preset decoding
+
+extension ShowPreset {
+    /// Decodes key by key with defaults, so presets saved before a field existed (e.g.
+    /// `punchInPads`) still open.
+    public init(from decoder: Decoder) throws {
+        self.init()
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func read<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            (try? container.decodeIfPresent(T.self, forKey: key)) ?? fallback
+        }
+        id = read(.id, id)
+        name = read(.name, name)
+        updatedAt = read(.updatedAt, updatedAt)
+        quantizeGrid = read(.quantizeGrid, quantizeGrid)
+        clipSlots = read(.clipSlots, clipSlots)
+        overlaySlots = read(.overlaySlots, overlaySlots)
+        scenes = read(.scenes, scenes)
+        shaderParams = read(.shaderParams, shaderParams)
+        modulationRoutes = read(.modulationRoutes, modulationRoutes)
+        midiMappings = read(.midiMappings, midiMappings)
+        punchInPads = read(.punchInPads, punchInPads)
+        if punchInPads.count != 12 {
+            punchInPads = (0..<12).map { punchInFX(forPad: $0) }
+        }
     }
 }
