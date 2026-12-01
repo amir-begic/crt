@@ -104,6 +104,9 @@ public final class PerformanceEngineController: ObservableObject {
             fatalError("CRT requires an Apple Metal 3 GPU: \(error)")
         }
         setupScreenHotPlugObserver()
+        audioEngine.onInputDevicesChange = { [weak self] in
+            MainActor.assumeIsolated { self?.inputDevicesChanged() }
+        }
         audioEngine.onCaptureTargetChange = { [weak self] target in
             // The engine is driven from main and its process-list listener runs on .main.
             MainActor.assumeIsolated { self?.captureTarget = target }
@@ -168,6 +171,38 @@ public final class PerformanceEngineController: ObservableObject {
     public func switchAudioSource(_ source: AudioInputSourceKind) {
         audioSourceKind = source
         audioEngine.start(source: source)
+        if case .hardwareInput = source {
+            lineInWarning = audioEngine.inputDeviceMatch.warning
+        } else {
+            lineInWarning = nil
+        }
+    }
+
+    /// Connected audio inputs for the input menu; refreshed when devices come and go.
+    @Published public private(set) var inputDevices: [AudioInputDevice] = AudioInputDevices.list()
+    /// Set when the preset's line-in device isn't connected and the default input is used.
+    @Published public private(set) var lineInWarning: String?
+
+    /// Line-in from `device` (nil = the macOS default input). Saved in the show preset.
+    public func selectLineIn(_ device: AudioInputDevice?) {
+        commitPresetEdit { $0.lineInDevice = device?.ref }
+        switchAudioSource(.hardwareInput(device: device?.ref))
+    }
+
+    /// Line-in from the preset's saved device (or the default input).
+    public func selectLineInFromPreset() {
+        switchAudioSource(.hardwareInput(device: preset.lineInDevice))
+    }
+
+    private func inputDevicesChanged() {
+        inputDevices = AudioInputDevices.list()
+        // A missing saved interface just came back (or the current one vanished): re-resolve.
+        if case .hardwareInput = audioSourceKind {
+            let match = AudioInputDevices.resolve(preset.lineInDevice, among: inputDevices)
+            if match != audioEngine.inputDeviceMatch {
+                selectLineInFromPreset()
+            }
+        }
     }
 
     public func switchClockSource(_ source: ClockSourceKind) {
@@ -434,6 +469,9 @@ public final class PerformanceEngineController: ObservableObject {
             self.preset = loaded
             frameZeroCache.prewarm(slots: loaded.clipSlots + loaded.overlaySlots)
             syncPresetToBridge()
+            if case .hardwareInput = audioSourceKind {
+                selectLineInFromPreset()   // the loaded set may use a different interface
+            }
             importStatusMessage = "Loaded set: \(loaded.name)"
         } catch {
             importStatusMessage = "Load failed: \(error.localizedDescription)"

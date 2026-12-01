@@ -75,10 +75,10 @@ public struct ControlDeckView: View {
 
     static func inputHelp(_ target: CaptureTarget) -> String {
         switch target {
-        case .rekordbox: return "Capturing Rekordbox's audio. Click for line-in."
-        case .systemMix: return "Rekordbox isn't playing audio yet, so CRT hears every app (notifications too). Switches to Rekordbox automatically when it starts. Click for line-in."
-        case .lineIn: return "Capturing the default audio input. Click for Rekordbox."
-        case .none: return "No audio input. Click to capture Rekordbox."
+        case .rekordbox: return "Capturing Rekordbox's audio. Click to pick an input."
+        case .systemMix: return "Rekordbox isn't playing audio yet, so CRT hears every app (notifications too). Switches to Rekordbox automatically when it starts. Click to pick an input."
+        case .lineIn: return "Capturing a line-in / audio interface. Click to pick an input."
+        case .none: return "No audio input. Click to pick one."
         }
     }
 
@@ -130,15 +130,7 @@ public struct ControlDeckView: View {
             }
             .fixedSize()
 
-            Button(Self.inputLabel(engine.captureTarget)) {
-                let next: AudioInputSourceKind = engine.audioSourceKind == .rekordboxProcessTap
-                    ? .hardwareInput(deviceName: nil)
-                    : .rekordboxProcessTap
-                engine.switchAudioSource(next)
-            }
-            .buttonStyle(KeyButtonStyle())
-            .fixedSize()
-            .help(Self.inputHelp(engine.captureTarget))
+            inputMenu
 
             Spacer(minLength: 0)
 
@@ -195,6 +187,35 @@ public struct ControlDeckView: View {
             .fill(P.rule)
             .frame(width: CRTTheme.Size.hairline, height: 28)
             .padding(.horizontal, S.xs)
+    }
+
+    /// Input key: what CRT hears. Opens a menu to pick Rekordbox or any connected audio input.
+    private var inputMenu: some View {
+        let savedUID = engine.preset.lineInDevice?.uid
+        let onLine = engine.captureTarget == .lineIn
+        return Menu {
+            Button("rekordbox (falls back to all apps)") { engine.switchAudioSource(.rekordboxProcessTap) }
+            Divider()
+            if let warning = engine.lineInWarning {
+                Text(warning)
+            }
+            Button(onLine && savedUID == nil ? "✓ line-in: default input" : "line-in: default input") {
+                engine.selectLineIn(nil)
+            }
+            ForEach(engine.inputDevices) { device in
+                let current = onLine && device.uid == savedUID
+                Button("\(current ? "✓ " : "")line-in: \(device.name.lowercased())") {
+                    engine.selectLineIn(device)
+                }
+            }
+        } label: {
+            Text(Self.inputLabel(engine.captureTarget) + (onLine && engine.lineInWarning != nil ? "!" : ""))
+        }
+        .menuStyle(.button)
+        .buttonStyle(KeyButtonStyle())
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(engine.lineInWarning ?? Self.inputHelp(engine.captureTarget))
     }
 
     private var hdmiMenu: some View {

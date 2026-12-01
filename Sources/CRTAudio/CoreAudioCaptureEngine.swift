@@ -8,7 +8,8 @@ public enum AudioInputSourceKind: Equatable, Sendable {
     /// macOS 14.2+ driverless CoreAudio Process Tap targeting Rekordbox (or system mix fallback).
     case rekordboxProcessTap
     /// Standard CoreAudio / AVAudioEngine hardware input (CDJ mixer booth/rec-out or BlackHole).
-    case hardwareInput(deviceName: String?)
+    /// `device` nil = the macOS default input.
+    case hardwareInput(device: InputDeviceRef?)
 }
 
 /// What the engine is actually capturing right now.
@@ -50,6 +51,14 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
     /// (and its process-list listener runs on the main queue), so this is called on main.
     public var onCaptureTargetChange: ((CaptureTarget) -> Void)?
     private var processListListener: AudioObjectPropertyListenerBlock?
+    /// Called on the main queue when audio devices are connected or disconnected.
+    public var onInputDevicesChange: (() -> Void)?
+    private var deviceListListener: AudioObjectPropertyListenerBlock?
+    private static var deviceListAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDevices,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
     public private(set) var statusMessage: String = "Idle"
 
     public init() {
@@ -60,6 +69,10 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
     deinit {
         if let listener = processListListener {
             var address = Self.processListAddress
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
+        }
+        if let listener = deviceListListener {
+            var address = Self.deviceListAddress
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
         }
         stop()
@@ -85,8 +98,8 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
                 statusMessage = "macOS 14.2+ required for Process Tap; using hardware input"
                 startHardwareInput()
             }
-        case .hardwareInput:
-            startHardwareInput()
+        case .hardwareInput(let device):
+            startHardwareInput(device: device)
         }
     }
 
@@ -131,6 +144,13 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
         var address = Self.processListAddress
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener) == noErr {
             processListListener = listener
+        }
+        let devicesListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.onInputDevicesChange?()
+        }
+        var devicesAddress = Self.deviceListAddress
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devicesAddress, .main, devicesListener) == noErr {
+            deviceListListener = devicesListener
         }
     }
 
@@ -271,9 +291,22 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
 
     // MARK: - Hardware Input (CDJ Mixer Rec Out / Line-In / BlackHole)
 
-    private func startHardwareInput() {
+    /// How the requested line-in device was found (or not) at the last start.
+    public private(set) var inputDeviceMatch: InputDeviceMatch = .systemDefault
+
+    private func startHardwareInput(device saved: InputDeviceRef? = nil) {
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        let match = AudioInputDevices.resolve(saved, among: AudioInputDevices.list())
+        inputDeviceMatch = match
+        if let device = match.device, let unit = input.audioUnit {
+            // Point the input unit at the chosen device before reading its format.
+            var deviceID = device.id
+            AudioUnitSetProperty(
+                unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                &deviceID, UInt32(MemoryLayout<AudioDeviceID>.size)
+            )
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else {
             statusMessage = "No hardware audio input available"
@@ -295,7 +328,8 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
             self.avEngine = engine
             self.isRunning = true
             self.captureTarget = .lineIn
-            self.statusMessage = "Hardware Audio Input (\(Int(format.sampleRate)) Hz)"
+            self.statusMessage = match.warning
+                ?? "Line-in: \(match.device?.name ?? "default input") (\(Int(format.sampleRate)) Hz)"
         } catch {
             self.statusMessage = "Audio Input failed: \(error.localizedDescription)"
         }

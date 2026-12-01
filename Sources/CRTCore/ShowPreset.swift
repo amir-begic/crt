@@ -171,6 +171,8 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
     public var midiMappings: [MIDIMapping]
     /// Which punch-in effect each Group C pad (0...11) triggers. Swappable in Settings.
     public var punchInPads: [PunchInFXKind]
+    /// Audio interface used when the input is set to line-in; nil = the macOS default input.
+    public var lineInDevice: InputDeviceRef? = nil
 
     public init(
         id: UUID = UUID(),
@@ -303,8 +305,23 @@ extension ShowPreset {
         modulationRoutes = read(.modulationRoutes, modulationRoutes)
         midiMappings = read(.midiMappings, midiMappings)
         punchInPads = read(.punchInPads, punchInPads)
+        lineInDevice = read(.lineInDevice, lineInDevice)
         if punchInPads.count != 12 {
             punchInPads = (0..<12).map { punchInFX(forPad: $0) }
         }
+    }
+}
+
+// MARK: - Line-in device
+
+/// A saved audio input device. Matched on load by UID (stable per device), then by name
+/// (UIDs can change between macOS installs or interface firmware), then the default input.
+public struct InputDeviceRef: Codable, Equatable, Hashable, Sendable {
+    public var uid: String
+    public var name: String
+
+    public init(uid: String, name: String) {
+        self.uid = uid
+        self.name = name
     }
 }
