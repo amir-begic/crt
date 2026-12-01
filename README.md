@@ -15,7 +15,6 @@ An ultra-low-latency, 16-bit linear HDR live visual performance engine built nat
 
 ### Option 1: Build & Run Packaged `.app` (Recommended for CoreAudio Process Tap Permissions)
 ```bash
-chmod +x Scripts/build_app.sh
 ./Scripts/build_app.sh release
 open dist/CRT.app
 ```
@@ -28,9 +27,40 @@ Select the **CRTApp** scheme (`My Mac`), press `⌘R` to run, or `⌘U` to run u
 
 ### Option 3: CLI Build & Test
 ```bash
-swift test
 swift run CRTApp
+swift test   # needs full Xcode: the Command Line Tools don't ship XCTest
 ```
+
+## Control Deck Design
+
+The Control Deck is styled as a dark instrument faceplate, inspired by Teenage Engineering hardware (no TE logos, product images or typefaces are used):
+
+- **One accent:** the glossy orange of the OB-4, `#EC4301`, sampled from the official product photo. Orange marks only what is live or armed: lit pads, the active group, LIVE LOCK, HDMI output, MIDI learn.
+- **Neutral faceplate:** near-black chassis and panels, warm off-white lowercase legends, numbered panels (`01 output`, `02 pads`, `03 fx`), black display windows for readouts.
+- **Hardware-style controls:** keys, key-styled menus, square LEDs, and faders with tick marks.
+- **Type:** [Doto](https://github.com/oliverlalan/Doto), a dot-matrix face with round dots like the OB-4's display, for the BPM, section and pad numbers; [Space Mono](https://github.com/googlefonts/spacemono) for everything else.
+
+All colors, fonts, spacing and control styles live in [`Sources/CRTUI/CRTTheme.swift`](Sources/CRTUI/CRTTheme.swift). Views don't hard-code visual values; change the tokens there.
+
+### UI snapshots
+
+To check the UI without Screen Recording permission, have the app render its own window to a PNG and quit:
+
+```bash
+CRT_SNAPSHOT=/tmp/deck.png swift run -c release CRTApp
+# optional: CRT_SNAPSHOT_DELAY=4 (seconds before capture, default 2)
+```
+
+The Metal preview renders black in snapshots; everything else is captured as drawn.
+
+## Third-Party Fonts
+
+Both fonts are bundled unmodified in [`Sources/CRTUI/Resources/Fonts`](Sources/CRTUI/Resources/Fonts), each with its licence file, and are registered for the app process only at launch:
+
+| Font | Copyright | Licence |
+|---|---|---|
+| Doto (`Doto-Variable.ttf`) | © 2024 The Doto Project Authors | SIL Open Font License 1.1 (`Doto-OFL.txt`) |
+| Space Mono (`SpaceMono-Regular.ttf`, `SpaceMono-Bold.ttf`) | © 2016 The Space Mono Project Authors | SIL Open Font License 1.1 (`SpaceMono-OFL.txt`) |
 
 ## Documentation
 

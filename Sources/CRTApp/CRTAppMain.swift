@@ -19,6 +19,7 @@ final class CRTAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        CRTTheme.registerFonts()
 
         let window = makeControlDeckWindow()
         controlDeckWindow = window
@@ -26,6 +27,23 @@ final class CRTAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
 
         engine.startEngine()
+        scheduleSnapshotIfRequested(of: window)
+    }
+
+    /// Development aid: `CRT_SNAPSHOT=/path/out.png` renders the Control Deck window to a PNG
+    /// after a short delay and quits. Works without Screen Recording permission because the
+    /// app draws its own view hierarchy (the Metal preview layer renders black).
+    private func scheduleSnapshotIfRequested(of window: NSWindow) {
+        guard let path = ProcessInfo.processInfo.environment["CRT_SNAPSHOT"], !path.isEmpty else { return }
+        let delay = Double(ProcessInfo.processInfo.environment["CRT_SNAPSHOT_DELAY"] ?? "") ?? 2.0
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let view = window.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let ok = (try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))) != nil
+            NSApp.terminate(nil)
+            if !ok { exit(1) }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -60,6 +78,7 @@ final class CRTAppDelegate: NSObject, NSApplicationDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(CRTTheme.Palette.chassis)
         window.contentMinSize = NSSize(width: 1200, height: 740)
         window.contentView = hostingView
         window.isReleasedWhenClosed = false

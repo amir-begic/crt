@@ -100,9 +100,14 @@ let package = Package(
                 "CRTMIDI",
                 "CRTRender"
             ],
+            resources: [
+                // Doto + Space Mono (SIL OFL 1.1, licences alongside)
+                .copy("Resources/Fonts")
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("SwiftUI")
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("CoreText")
             ]
         ),
 
