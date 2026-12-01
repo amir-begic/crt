@@ -44,19 +44,21 @@ public enum OverlayBlendMode: Int32, Codable, CaseIterable, Sendable {
 
 /// Built-in procedural audio-reactive Metal generators.
 public enum ProceduralGeneratorKind: Int32, Codable, CaseIterable, Sendable {
-    case none              = 0
-    case oscilloscope      = 1
-    case wireframeGrid     = 2
-    case radialSpectrum    = 3
-    case reactiveParticles = 4
+    case none           = 0
+    case datamosh       = 1
+    case bitcrush       = 2
+    case pixelDrip      = 3
+    case sparkle        = 4
+    case windowCascade  = 5
 
     public var displayName: String {
         switch self {
-        case .none:              return "Off"
-        case .oscilloscope:      return "CRT Oscilloscope"
-        case .wireframeGrid:     return "Synth Grid"
-        case .radialSpectrum:    return "Radial Spectrum"
-        case .reactiveParticles: return "Kick Particles"
+        case .none:          return "Off"
+        case .datamosh:      return "Datamosh"
+        case .bitcrush:      return "Bitcrush"
+        case .pixelDrip:     return "Pixel Drip"
+        case .sparkle:       return "Sparkle"
+        case .windowCascade: return "Window Cascade"
         }
     }
 }
@@ -156,8 +158,10 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
     // Overlays
     public var overlayOpacity: Float = 0.0
     public var overlayBlendMode: OverlayBlendMode = .screen
-    public var proceduralKind: ProceduralGeneratorKind = .oscilloscope
-    public var proceduralOpacity: Float = 0.45
+    public var proceduralKind: ProceduralGeneratorKind = .sparkle
+    public var proceduralOpacity: Float = 0.8
+    /// Unused since the glitch generators process the scene directly (opacity mixes clean ->
+    /// glitched). Kept so existing `.crtset` presets still decode.
     public var proceduralBlendMode: OverlayBlendMode = .add
 
     // Ping-Pong Feedback

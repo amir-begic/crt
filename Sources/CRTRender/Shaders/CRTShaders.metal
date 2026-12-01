@@ -161,89 +161,249 @@ static inline float3 fallbackPlasma(float2 uv, constant FrameUniforms& u) {
     return mix(colA, mix(colB, colC, 0.5 + 0.5 * sin(v * 3.14159 + u.barPhase * 6.2831)), 0.5 + 0.5 * v);
 }
 
-// MARK: - Built-in Procedural Audio-Reactive Generators
+// MARK: - Glitch Generators
+//
+// Audio-reactive processors that break the image instead of drawing on top of it. Each takes the
+// composited scene and returns a processed color; `proceduralOpacity` mixes clean -> glitched.
+// Palette colors are authored in sRGB and linearized, since the pipeline works in linear light.
 
-static inline float4 evaluateProcedural(
-    float2 uv,
-    constant FrameUniforms& u,
-    texture1d<float> waveformTex,
-    texture1d<float> spectrumTex,
-    sampler linSamp
+static inline float2 hash22(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+static inline float3 srgbToLinear(float3 c) {
+    return select(c / 12.92, pow((c + 0.055) / 1.055, float3(2.4)), c > 0.04045);
+}
+
+/// The two decks mixed by the crossfader (morph modes ignored), or the fallback plasma.
+static inline float3 sampleScene(
+    float2 uv, constant FrameUniforms& u,
+    texture2d<float> deckA, texture2d<float> deckB, sampler s
 ) {
-    if (u.proceduralKind == 0 || u.proceduralOpacity <= 0.001) {
-        return float4(0.0);
-    }
+    float3 a = u.hasDeckA != 0 ? deckA.sample(s, uv).rgb : fallbackPlasma(uv, u);
+    float3 b = u.hasDeckB != 0 ? deckB.sample(s, uv).rgb : fallbackPlasma(uv + float2(0.15, -0.1), u);
+    return mix(a, b, smoothstep(0.0, 1.0, saturate(u.crossfader)));
+}
 
+// 1. Datamosh: blocks keep dragging the previous frame along a motion vector, like P-frames applied
+//    to stale pixels. Re-rolled every 16th note; kicks, snares and drops raise the hit rate.
+static inline float3 genDatamosh(
+    float2 uv, float3 baseCol, constant FrameUniforms& u,
+    texture2d<float> prevTex, sampler s
+) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    float step16 = floor(u.beatPosition * 4.0);
+    float blockPx = mix(24.0, 72.0, hash12(float2(step16, 7.0)));
+    float2 block = floor(uv * res / blockPx);
+    float hitRate = 0.10 + u.kickOnset * 0.45 + u.snareOnset * 0.40 + u.dropImpulse * 0.60 + u.buildupTension * 0.20;
+    if (hash12(block + step16 * 17.31) > hitRate) {
+        return baseCol;
+    }
+    float2 motion = (hash22(block + step16 * 3.7) - 0.5) * (0.025 + 0.08 * u.energy + 0.10 * u.dropImpulse);
+    if (hash12(block * 1.37 + step16) < 0.25) {
+        motion = float2(0.0);  // frozen block: a dropped keyframe
+    }
+    float2 suv = uv + motion;
+    float split = 0.003 + 0.006 * u.snareOnset;
+    return float3(
+        prevTex.sample(s, suv + float2(split, 0.0)).r,
+        prevTex.sample(s, suv).g,
+        prevTex.sample(s, suv - float2(split, 0.0)).b
+    );
+}
+
+static inline float bayer4(float2 cell) {
+    const int m[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+    int x = int(cell.x) & 3;
+    int y = int(cell.y) & 3;
+    return (float(m[y * 4 + x]) + 0.5) / 16.0;
+}
+
+// 2. Bitcrush: chunky pixels, ordered dither, gradient-mapped onto a five-color hyperpop palette
+//    that rotates every bar. Pixel size jumps on the beat; snares tear horizontal strips.
+static inline float3 genBitcrush(
+    float2 uv, constant FrameUniforms& u,
+    texture2d<float> deckA, texture2d<float> deckB, sampler nearSamp
+) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    const float sizes[5] = { 4.0, 6.0, 8.0, 12.0, 16.0 };
+    float px = sizes[int(hash12(float2(floor(u.beatPosition), 3.1)) * 4.999)] * (1.0 + u.dropImpulse * 2.0);
+
+    // Snare tears: random horizontal bands slide sideways with an RGB split.
+    float band = floor(uv.y * res.y / 18.0);
+    float tearChance = u.snareOnset * 0.5 + u.dropImpulse * 0.3;
+    float tear = step(hash12(float2(band, floor(u.beatPosition * 4.0))), tearChance);
+    float2 tuv = uv + float2(tear * (hash12(float2(band, 9.0)) - 0.5) * 0.2, 0.0);
+
+    float2 cell = floor(tuv * res / px);
+    float2 cuv = (cell + 0.5) * px / res;
+    float split = tear * 0.01;
+    float3 c = float3(
+        sampleScene(cuv + float2(split, 0.0), u, deckA, deckB, nearSamp).r,
+        sampleScene(cuv, u, deckA, deckB, nearSamp).g,
+        sampleScene(cuv - float2(split, 0.0), u, deckA, deckB, nearSamp).b
+    );
+
+    // Perceptual luminance + dither -> palette index.
+    float l = pow(saturate(luminance(c)), 1.0 / 2.2) + (bayer4(cell) - 0.5) * 0.25;
+    const float3 palette[5] = {
+        float3(0.043, 0.016, 0.094),  // #0B0418 near-black violet
+        float3(1.000, 0.122, 0.557),  // #FF1F8E hot pink
+        float3(0.094, 0.906, 1.000),  // #18E7FF cyan
+        float3(0.776, 1.000, 0.102),  // #C6FF1A acid lime
+        float3(1.000, 1.000, 1.000)   // white
+    };
+    int idx = clamp(int(saturate(l) * 4.999), 0, 4);
+    // Rotate the three accent colors every bar; keep black and white anchored.
+    if (idx >= 1 && idx <= 3) {
+        idx = 1 + (idx - 1 + int(floor(u.beatPosition / 4.0))) % 3;
+    }
+    return srgbToLinear(palette[idx]);
+}
+
+// 3. Pixel drip: bright pixels smear into streaks like a pixel sort. Streak length per column comes
+//    from the spectrum; the direction flips between down and sideways every bar.
+static inline float3 genPixelDrip(
+    float2 uv, float3 baseCol, constant FrameUniforms& u,
+    texture2d<float> deckA, texture2d<float> deckB, texture1d<float> spectrumTex, sampler s
+) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    bool sideways = hash12(float2(floor(u.beatPosition / 4.0), 5.0)) > 0.5;
+    float2 dir = sideways ? float2(1.0, 0.0) : float2(0.0, 1.0);   // uv.y grows downward
+
+    // Quantize the across-streak coordinate to 4 px columns so streaks have hard edges.
+    float across = sideways ? uv.y : uv.x;
+    float acrossPx = sideways ? res.y : res.x;
+    float column = (floor(across * acrossPx / 4.0) * 4.0 + 2.0) / acrossPx;
+    float spec = spectrumTex.sample(s, column).r;
+    float len = 0.04 + spec * 0.35 + u.energy * 0.15 + u.dropImpulse * 0.2;
+    float threshold = mix(0.60, 0.25, saturate(u.energy + u.buildupTension * 0.5));
+
+    float3 best = baseCol;
+    float bestScore = luminance(baseCol);
+    for (int i = 1; i <= 16; i++) {
+        float t = float(i) / 16.0;
+        float3 c = sampleScene(uv - dir * t * len, u, deckA, deckB, s);
+        float l = luminance(c);
+        float score = l * (1.0 - t * 0.6);
+        if (l > threshold && score > bestScore) {
+            bestScore = score;
+            best = c * (1.0 - t * 0.45);
+        }
+    }
+    return best;
+}
+
+// 4. Sparkle: four-point glints. A fine layer twinkles on hi-hats, a coarse layer flashes big stars
+//    on kicks. Pushed above 1.0 so bloom catches them.
+static inline float3 starGlint(float2 d, float size, float rotate45) {
+    if (rotate45 > 0.5) {
+        d = float2(d.x + d.y, d.y - d.x) * 0.70710678;
+    }
+    float2 ad = abs(d);
+    float spikes = exp(-ad.x / (size * 0.12)) * exp(-ad.y / (size * 2.5))
+                 + exp(-ad.y / (size * 0.12)) * exp(-ad.x / (size * 2.5));
+    float core = exp(-length(d) / (size * 0.35));
+    return float3(spikes, core, 0.0);
+}
+
+static inline float3 genSparkle(float2 uv, float3 baseCol, constant FrameUniforms& u) {
     float aspect = u.resolutionX / max(u.resolutionY, 1.0);
-    float2 p = uv * 2.0 - 1.0;
-    p.x *= aspect;
+    float2 p = float2(uv.x * aspect, uv.y);
+    float3 add = float3(0.0);
+    const float3 pink = float3(1.0, 0.122, 0.557);
+    const float3 cyan = float3(0.094, 0.906, 1.0);
 
-    // 1. CRT Phosphor Oscilloscope
-    if (u.proceduralKind == 1) {
-        float wf = waveformTex.sample(linSamp, uv.x).r;
-        float gain = 0.45 + u.energy * 0.55;
-        float dist = abs((uv.y * 2.0 - 1.0) - wf * gain);
-        float core = exp(-dist * 75.0);
-        float halo = exp(-dist * 14.0) * (0.4 + u.kickOnset * 0.8);
-        float3 phosphor = mix(float3(0.10, 1.0, 0.55), float3(1.0, 0.35, 0.10), u.dropImpulse);
-        float3 col = phosphor * (core * 1.8 + halo * 0.65);
-        return float4(col, saturate(core + halo * 0.7));
+    for (int layer = 0; layer < 2; layer++) {
+        bool big = layer == 1;
+        float cells = big ? 3.5 : 9.0;
+        float rate = big ? 1.0 : 4.0;            // re-roll per beat / per 16th
+        float trigger = big ? (u.kickOnset + u.dropImpulse) : (u.hiHatOnset + u.high * 0.3);
+        float chance = big ? (0.12 + trigger * 0.7) : (0.22 + trigger * 0.6);
+        float size = big ? 0.018 * (1.0 + min(trigger, 1.0) * 0.6) : 0.006;
+        float2 g = p * cells;
+        float2 home = floor(g);
+        int reach = big ? 1 : 0;                 // big stars spill into neighbouring cells
+        for (int oy = -reach; oy <= reach; oy++) {
+            for (int ox = -reach; ox <= reach; ox++) {
+                float2 id = home + float2(ox, oy);
+                float2 rnd = hash22(id + float(layer) * 31.7);
+                float stepIdx = floor(u.beatPosition * rate + rnd.y);
+                if (hash12(id + stepIdx * 5.13) > chance) {
+                    continue;
+                }
+                float life = 1.0 - fract(u.beatPosition * rate + rnd.y);   // decays through the step
+                float2 d = (g - (id + 0.2 + rnd * 0.6)) / cells;
+                float3 sc = starGlint(d, size, rnd.x);
+                float3 tint = mix(pink, cyan, step(0.5, rnd.y));
+                add += (mix(tint, float3(1.0), 0.35) * sc.x + float3(1.0) * sc.y) * life * life * (big ? 2.4 : 1.6);
+            }
+        }
     }
+    return baseCol + add;
+}
 
-    // 2. 3D Perspective Synthwave Grid locked to beatPosition
-    if (u.proceduralKind == 2) {
-        float horizon = -0.05;
-        if (p.y > horizon) {
-            // Audio-reactive sun disc above horizon
-            float d = length(p - float2(0.0, 0.25));
-            float sun = smoothstep(0.32 + u.kickOnset * 0.05, 0.28, d);
-            float stripes = smoothstep(0.2, 0.5, fract(p.y * 16.0 - u.beatPhase * 0.5));
-            float3 sunCol = mix(float3(1.0, 0.18, 0.35), float3(1.0, 0.78, 0.15), saturate((p.y + 0.05) * 2.0));
-            return float4(sunCol * sun * mix(0.35, 1.0, stripes) * 1.3, sun);
+// 5. Window cascade: copies of the scene pop up as a staircase of retro desktop windows, one per
+//    8th note, resetting each bar. Drops add extra windows.
+static inline float3 genWindowCascade(
+    float2 uv, float3 baseCol, constant FrameUniforms& u,
+    texture2d<float> deckA, texture2d<float> deckB, sampler s
+) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    float bar = floor(u.beatPosition / 4.0);
+    int count = 1 + int(floor(fract(u.beatPosition / 4.0) * 8.0)) + int(u.dropImpulse * 4.0);
+    count = min(count, 12);
+    float2 origin = 0.08 + hash22(float2(bar, 2.0)) * float2(0.16, 0.12);
+    float2 stride = float2(0.034, 0.042) * float2(hash12(float2(bar, 4.0)) > 0.5 ? 1.0 : -1.0, 1.0);
+    if (stride.x < 0.0) {
+        origin.x += 0.42;
+    }
+    float2 size = float2(0.44, 0.44);
+    float2 onePx = 1.0 / (size * res);
+    const float3 pink = float3(1.0, 0.122, 0.557);
+    const float3 cyan = float3(0.094, 0.906, 1.0);
+
+    float3 col = baseCol;
+    for (int k = 0; k < 12; k++) {
+        if (k >= count) {
+            break;
+        }
+        float2 tl = origin + stride * float(k);
+        // Hard drop shadow, 6 px down-right.
+        float2 shadowLocal = (uv - tl - 6.0 / res) / size;
+        if (all(shadowLocal >= 0.0) && all(shadowLocal <= 1.0)) {
+            col *= 0.2;
+        }
+        float2 local = (uv - tl) / size;
+        if (any(local < 0.0) || any(local > 1.0)) {
+            continue;
+        }
+        const float titleH = 0.075;
+        float3 w;
+        if (local.y < titleH) {
+            w = mix(pink, cyan, local.x);
+            // Three square buttons at the right end of the title bar.
+            float fromRight = (1.0 - local.x) / onePx.x;   // px from the right edge
+            float fromTop = local.y / onePx.y;             // px from the top edge
+            float titlePx = titleH / onePx.y;
+            float slot = fmod(fromRight - 6.0, 22.0);
+            if (fromRight > 6.0 && fromRight < 72.0 && slot < 14.0 && fromTop > 6.0 && fromTop < titlePx - 6.0) {
+                w = float3(1.0);
+            }
         } else {
-            float z = 0.65 / max(horizon - p.y, 0.015);
-            float x = p.x * z;
-            float spec = spectrumTex.sample(linSamp, saturate(abs(p.x) * 0.5)).r;
-            float2 gridUV = float2(x * 0.45, z * 0.55 - u.beatPosition * 1.0);
-            float2 gridLine = abs(fract(gridUV - 0.5) - 0.5) / max(fwidth(gridUV), float2(0.002));
-            float line = 1.0 - min(min(gridLine.x, gridLine.y), 1.0);
-            float fade = exp(-z * 0.14);
-            float3 col = mix(float3(0.0, 0.85, 1.0), float3(1.0, 0.15, 0.65), spec) * line * fade * (1.2 + u.kick * 0.8);
-            return float4(col, line * fade);
+            float2 content = float2(local.x, (local.y - titleH) / (1.0 - titleH));
+            w = sampleScene(content, u, deckA, deckB, s) * (0.55 + 0.45 * float(k + 1) / float(count));
         }
-    }
-
-    // 3. Radial FFT Spectrum Halo
-    if (u.proceduralKind == 3) {
-        float r = length(p);
-        float angle = atan2(p.y, p.x);
-        float normAngle = abs(angle) / 3.14159265;
-        float spec = spectrumTex.sample(linSamp, normAngle).r;
-        float targetR = 0.38 + spec * 0.38 + u.kickOnset * 0.07;
-        float ringDist = abs(r - targetR);
-        float glow = exp(-ringDist * 42.0) * 1.5 + exp(-ringDist * 10.0) * 0.45;
-        float3 col = mix(float3(0.12, 0.75, 1.0), float3(1.0, 0.25, 0.12), spec + u.dropImpulse * 0.5) * glow;
-        return float4(col, saturate(glow));
-    }
-
-    // 4. Kick-Driven Reactive Particle Field
-    if (u.proceduralKind == 4) {
-        float3 accum = float3(0.0);
-        for (int i = 0; i < 16; i++) {
-            float fi = float(i);
-            float angle = fi * 2.39996 + u.beatPosition * 0.22;
-            float radius = fract(fi * 0.173 + u.beatPosition * 0.12) * 1.15;
-            float2 center = float2(cos(angle), sin(angle)) * radius;
-            float d = length(p - center);
-            float size = 0.015 + u.kickOnset * 0.025 + (u.subBass * 0.015);
-            float spark = smoothstep(size * 3.5, 0.0, d);
-            float3 tint = mix(float3(1.0, 0.45, 0.12), float3(0.25, 0.85, 1.0), fract(fi * 0.37));
-            accum += tint * spark * (0.9 + u.energy);
+        // 2 px light frame.
+        float2 edge = min(local, 1.0 - local) / onePx;
+        if (min(edge.x, edge.y) < 2.0) {
+            w = float3(0.92);
         }
-        return float4(accum, saturate(luminance(accum)));
+        col = w;
     }
-
-    return float4(0.0);
+    return col;
 }
 
 // MARK: - Pass 1: Dual-Deck Morph & Overlay Compositor (Linear 16-bit HDR)
@@ -299,10 +459,19 @@ fragment float4 composite_decks_fragment(
         baseCol = applyBlendMode(baseCol, ov.rgb, ov.a * u.overlayOpacity, u.overlayBlendMode);
     }
 
-    // Layer 2B: Procedural Audio-Reactive Generator Overlay
+    // Layer 2B: Glitch generator (processes the scene; opacity mixes clean -> glitched)
     if (u.proceduralKind != 0 && u.proceduralOpacity > 0.001) {
-        float4 proc = evaluateProcedural(uv, u, waveformTex, spectrumTex, linSamp);
-        baseCol = applyBlendMode(baseCol, proc.rgb, proc.a * u.proceduralOpacity, u.proceduralBlendMode);
+        constexpr sampler nearSamp(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
+        float3 glitched = baseCol;
+        switch (u.proceduralKind) {
+            case 1: glitched = genDatamosh(uv, baseCol, u, prevFeedbackTex, linSamp); break;
+            case 2: glitched = genBitcrush(uv, u, deckATex, deckBTex, nearSamp); break;
+            case 3: glitched = genPixelDrip(uv, baseCol, u, deckATex, deckBTex, spectrumTex, linSamp); break;
+            case 4: glitched = genSparkle(uv, baseCol, u); break;
+            case 5: glitched = genWindowCascade(uv, baseCol, u, deckATex, deckBTex, linSamp); break;
+            default: break;
+        }
+        baseCol = mix(baseCol, glitched, u.proceduralOpacity);
     }
 
     return float4(baseCol, 1.0);
