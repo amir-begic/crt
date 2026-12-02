@@ -140,6 +140,9 @@ public struct SceneSnapshot: Identifiable, Codable, Equatable, Sendable {
     public var clipPadIndex: Int?
     public var overlayPadIndex: Int?
     public var shaderParams: MasterShaderParams
+    /// How the look reacts to the music (audio modulation routes). nil for scenes saved before
+    /// scenes held them: recalling those keeps the current routes.
+    public var modulationRoutes: [ModulationRoute]?
 
     public init(
         id: UUID = UUID(),
@@ -147,7 +150,8 @@ public struct SceneSnapshot: Identifiable, Codable, Equatable, Sendable {
         name: String,
         clipPadIndex: Int? = nil,
         overlayPadIndex: Int? = nil,
-        shaderParams: MasterShaderParams = MasterShaderParams()
+        shaderParams: MasterShaderParams = MasterShaderParams(),
+        modulationRoutes: [ModulationRoute]? = nil
     ) {
         self.id = id
         self.padIndex = padIndex
@@ -155,6 +159,7 @@ public struct SceneSnapshot: Identifiable, Codable, Equatable, Sendable {
         self.clipPadIndex = clipPadIndex
         self.overlayPadIndex = overlayPadIndex
         self.shaderParams = shaderParams
+        self.modulationRoutes = modulationRoutes
     }
 }
 
@@ -179,6 +184,8 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
     public var typeFlashWords: [String] = ShowPreset.defaultTypeFlashWords
     /// Autopilot for punch-ins: on/off, how often, and which effects it may use.
     public var autopilot = AutopilotSettings()
+    /// How scene recalls move to the new look.
+    public var sceneGlide: SceneGlide = .beat
     /// Pad-to-note layout the default K.O. II mappings were written with. Presets saved before
     /// the field existed used layout 1 (wrong pad order, transport keys on Group D) and are
     /// migrated on load.
@@ -369,6 +376,7 @@ extension ShowPreset {
         punchInPads = read(.punchInPads, punchInPads)
         typeFlashWords = read(.typeFlashWords, typeFlashWords)
         autopilot = read(.autopilot, autopilot)
+        sceneGlide = read(.sceneGlide, sceneGlide)
         midiPadLayout = read(.midiPadLayout, 1)
         if midiPadLayout < 2 {
             midiMappings = Self.migrateLayout1PadMappings(midiMappings)

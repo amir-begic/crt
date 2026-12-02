@@ -161,6 +161,16 @@ Some of the effects in more detail:
 - **Slit-scan:** each row of the picture comes from a slightly earlier moment (the top is live), so motion bends and melts. Pressure sets how far back the bottom reaches, up to about 0.8 s.
 - **Type flash:** words slam in one per beat, in the Doto dot-matrix face with hot-pink and cyan offset copies. Type the words in **Settings (⌘,)** (comma-separated, up to 16; saved with the show preset). Pressure sets the text size.
 
+## Scenes
+
+Group D's keys (1–9 and ENTER on the K.O. II) hold **scenes**: a complete look you can recall in one hit.
+
+- **Save:** click an empty scene pad in the Control Deck, or right-click a scene → **update with current look**. A scene holds the clip, the overlay, the glitch generator and its amount, every FX and CRT setting, the morph mode and the audio modulation routes.
+- **Recall:** hit the pad. The scene's clip and overlay come back and the look **glides** over a beat (right-click → **recall** to choose cut, 1 beat or 1 bar). Values glide; modes and generator kinds switch at the start.
+- **Stays as it is:** the master dimmer, the deck crossfader, the macro knobs and the auto switch. A scene never darkens or flashes the room, and never jumps away from where your knobs are.
+- The pad shows what the scene holds (e.g. `clip 7 · layer 3 · datamosh`), and the recalled scene stays lit.
+- The punch-in pad layout isn't part of a scene, so the same pad always plays the same effect.
+
 ## Autopilot
 
 When you're busy at the decks, **autopilot** plays the punch-ins for you, in time with the music. Turn it on with the **autopilot** key in the top bar, the **`.`** key in group D on the K.O. II, or bind any note or knob with **right-click → midi learn autopilot**.

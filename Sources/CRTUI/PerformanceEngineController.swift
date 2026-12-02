@@ -77,6 +77,8 @@ public final class PerformanceEngineController: ObservableObject {
         var speedMultiplier: Double = 1.0
         /// Plays punch-ins by itself when `preset.autopilot.enabled`; stepped every frame.
         var autopilot = Autopilot()
+        /// A scene recall gliding from the previous look to `preset.shaderParams`.
+        var sceneGlide: SceneGlideState?
     }
 
     private final class RenderScratchBox: @unchecked Sendable {
@@ -296,6 +298,10 @@ public final class PerformanceEngineController: ObservableObject {
         }
     }
 
+    public func setSceneGlide(_ glide: SceneGlide) {
+        commitPresetEdit { $0.sceneGlide = glide }
+    }
+
     // MARK: - Clean
 
     /// The clean key: drops every punch-in (held or autopilot), turns the overlay off, resets
@@ -306,6 +312,7 @@ public final class PerformanceEngineController: ObservableObject {
             state.activePunchIns.removeAll()
             state.heldPadFX.removeAll()
             state.autopilot.noteManualHit()
+            state.sceneGlide = nil
         }
         activePunchIns = [:]
         if let overlay = activeOverlayPad { toggleOverlayPad(overlay) }
@@ -514,9 +521,25 @@ public final class PerformanceEngineController: ObservableObject {
         commitPresetEdit { $0.punchInPads = PunchInFXKind.defaultPadLayout }
     }
 
+    /// Recalls a scene: its clip, overlay, look and audio modulation. The master dimmer,
+    /// crossfader, macros and auto switch stay as they are (`sceneLook(keepingGlobalsFrom:)`),
+    /// and the look glides over a beat or a bar (`preset.sceneGlide`) unless set to cut.
     public func recallScene(_ padIndex: Int) {
         guard let scene = preset.scenes.first(where: { $0.padIndex == padIndex }) else { return }
-        preset.shaderParams = scene.shaderParams
+        let current = preset.shaderParams
+        preset.shaderParams = scene.shaderParams.sceneLook(keepingGlobalsFrom: current)
+        if let routes = scene.modulationRoutes { preset.modulationRoutes = routes }
+        let glideBeats = preset.sceneGlide.beats
+        let startBeat = clockManager.beatBuffer.read().beatPosition
+        bridgeLock.withLock { state in
+            // Glide from what's on screen now, even if an earlier glide is still running.
+            let from = state.sceneGlide.map {
+                $0.from.gliding(to: state.preset.shaderParams, t: $0.progress(at: startBeat))
+            } ?? state.preset.shaderParams
+            state.sceneGlide = glideBeats > 0
+                ? SceneGlideState(from: from, startBeat: startBeat, lengthBeats: glideBeats)
+                : nil
+        }
         syncPresetToBridge()
         activeScenePad = padIndex
         if let clip = scene.clipPadIndex { triggerClipPad(clip) }
@@ -542,10 +565,11 @@ public final class PerformanceEngineController: ObservableObject {
     public func captureCurrentScene(toPad padIndex: Int) {
         let snap = SceneSnapshot(
             padIndex: padIndex,
-            name: "Scene \(padIndex + 1)",
+            name: "scene \(ShowPreset.keyCap(forPad: padIndex))",
             clipPadIndex: activeClipPad,
             overlayPadIndex: activeOverlayPad,
-            shaderParams: preset.shaderParams
+            shaderParams: preset.shaderParams,
+            modulationRoutes: preset.modulationRoutes
         )
         preset.scenes.removeAll { $0.padIndex == padIndex }
         preset.scenes.append(snap)
@@ -733,6 +757,10 @@ public final class PerformanceEngineController: ObservableObject {
                 state.crossfadeCurrent = state.crossfadeTarget
             }
             var params = state.preset.shaderParams
+            if let glide = state.sceneGlide {
+                let t = glide.progress(at: beat.beatPosition)
+                if t >= 1 { state.sceneGlide = nil } else { params = glide.from.gliding(to: params, t: t) }
+            }
             params.crossfader = state.crossfadeCurrent
             return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier)
         }
