@@ -20,7 +20,8 @@ import os
 /// **Beat 1 of the bar:** while locked, `DownbeatDetector` looks at the last ~16 s of kick,
 /// snare and bass (`BeatFeatureHistory`). When one bar position clearly wins for
 /// `downbeatHold`, the bar count moves forward by 1–3 whole beats so beat 1 of the music is
-/// beat 0 of the bar. A manual whole-beat nudge (⌥-click) blocks this for `manualBarHold`.
+/// beat 0 of the bar. Setting the bar by hand (clicking the beat display, or a whole-beat
+/// ⌥-nudge) is kept for `manualBarHold`; after that detection carries on from there.
 public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
     public let kind: ClockSourceKind = .audioTap
 
@@ -57,8 +58,8 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
     static let minDownbeatConfidence: Double = 0.15
     /// The same bar position must win for this long before the bar count moves.
     static let downbeatHold: Double = 2.0
-    /// After a manual whole-beat nudge, downbeat detection leaves the bar alone this long.
-    static let manualBarHold: Double = 30.0
+    /// After the user sets the bar by hand, downbeat detection leaves it alone this long.
+    static let manualBarHold: Double = 8.0
 
     // MARK: State
 
@@ -228,6 +229,15 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
 
     public func nudgePhase(beats: Double) {
         nudgePhase(beats: beats, at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    public func setDownbeat(at hostTime: Double) {
+        lock.withLock { s in
+            let beat = s.beat(at: hostTime) + s.phaseOffset + s.barOffset
+            s.barOffset += Double(Self.downbeatShift(beatPosition: beat))
+            // Counts as setting the bar by hand even when it was already right.
+            s.lastManualBarMove = hostTime
+        }
     }
 
     /// `nudgePhase` at a given time (tests drive the clock with their own time).

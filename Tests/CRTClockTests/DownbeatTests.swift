@@ -83,7 +83,10 @@ private struct FeatureGroove {
 @Suite struct AudioBeatClockDownbeatTests {
     /// Drives a clock with onsets and features; returns the clock's beat-in-bar at the true
     /// beat-1 times in the last 4 seconds.
-    private func run(_ g: FeatureGroove, nudgeAt: Double? = nil) -> (clock: AudioBeatClockSource, beatInBarAtOne: [Int]) {
+    private func run(
+        _ g: FeatureGroove, nudgeAt: Double? = nil, clickBeat: Int? = nil,
+        probe: (AudioBeatClockSource, Double) -> Void = { _, _ in }
+    ) -> (clock: AudioBeatClockSource, beatInBarAtOne: [Int]) {
         let start = 1_000.0
         let history = OnsetHistory()
         let features = BeatFeatureHistory()
@@ -91,6 +94,7 @@ private struct FeatureGroove {
         let f = g.render(startTime: start)
         var nextUpdate = start + AudioBeatClockSource.updateInterval
         var nudged = false
+        var clicked = false
         for i in 0..<f.kick.count {
             let t = start + Double(i) / frameRate
             history.push(f.kick[i] + 0.5 * f.snare[i], frameTime: t, frameRate: frameRate)
@@ -99,8 +103,14 @@ private struct FeatureGroove {
                 clock.nudgePhase(beats: 1, at: t)
                 nudged = true
             }
+            if let beat = clickBeat, !clicked, t >= f.beats[beat] {
+                // The user clicks the beat display right on that beat.
+                clock.setDownbeat(at: f.beats[beat])
+                clicked = true
+            }
             if t >= nextUpdate {
                 clock.update(now: t)
+                probe(clock, t)
                 nextUpdate += AudioBeatClockSource.updateInterval
             }
         }
@@ -118,9 +128,35 @@ private struct FeatureGroove {
         #expect(result.beatInBarAtOne.allSatisfy { $0 == 0 }, "beat 1 shows as \(result.beatInBarAtOne)")
     }
 
-    @Test func manualBarMoveIsRespected() {
-        // The user moves the bar by a whole beat at 20 s; detection must leave it for 30 s.
-        let result = run(FeatureGroove(seconds: 28, downbeatAt: 1), nudgeAt: 20)
+    @Test func manualBarMoveIsKeptForAWhile() {
+        // The user moves the bar by a whole beat at 20 s; detection leaves it for 8 s.
+        let result = run(FeatureGroove(seconds: 26, downbeatAt: 1), nudgeAt: 20)
         #expect(result.beatInBarAtOne.allSatisfy { $0 == 1 }, "kept the manual bar: \(result.beatInBarAtOne)")
+    }
+
+    /// Clicking the beat display makes that beat beat 1 at once; detection carries on after
+    /// the hold, and moves it back when the music clearly says otherwise.
+    @Test func clickSetsBeatOneAndDetectionCarriesOn() {
+        let g = FeatureGroove(bpm: 128, seconds: 44, downbeatAt: 0)
+        // Beat 42 ≈ 19.7 s is beat 3 of the music (42 % 4 == 2).
+        let clickBeat = 42
+        let clickTime = 1_000 + Double(clickBeat) * 60 / 128
+        var rightAfterClick: [Int] = []
+        let result = run(g, clickBeat: clickBeat) { clock, t in
+            if t > clickTime, t < clickTime + 6 {
+                rightAfterClick.append(clock.snapshot(at: clickTime + 0.02).beatInBar)
+            }
+        }
+        #expect(!rightAfterClick.isEmpty && rightAfterClick.allSatisfy { $0 == 0 }, "the clicked beat is beat 1: \(rightAfterClick)")
+        #expect(result.beatInBarAtOne.allSatisfy { $0 == 0 }, "detection moved it back: \(result.beatInBarAtOne)")
+    }
+
+    @Test func clickWorksOnTheOtherClocks() {
+        let clock = TapAudioClockSource(initialBPM: 120)
+        let t = ProcessInfo.processInfo.systemUptime + 0.3
+        clock.setDownbeat(at: t)
+        // The beat nearest to the click (which may still be just ahead) is beat 1 of a bar.
+        let nearest = Int(clock.snapshot(at: t).beatPosition.rounded())
+        #expect(((nearest % 4) + 4) % 4 == 0)
     }
 }
