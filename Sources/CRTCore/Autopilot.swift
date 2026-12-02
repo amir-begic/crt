@@ -1,15 +1,50 @@
 import Foundation
 
-/// How often autopilot fires.
+/// How often autopilot fires. Raw values are stable for presets.
 public enum AutopilotAmount: String, Codable, CaseIterable, Sendable {
-    case low, mid, high
+    case subtle, low, mid, high, max
 
-    /// Bars between hits in a groove (halved in a drop).
-    var grooveEveryBars: Int {
+    /// Beats between hits in a groove; halved in a drop (at least every beat).
+    var grooveEveryBeats: Int {
         switch self {
-        case .low: return 8
-        case .mid: return 4
+        case .subtle: return 32  // every 8 bars
+        case .low:    return 16  // every 4 bars
+        case .mid:    return 8   // every 2 bars
+        case .high:   return 4   // every bar
+        case .max:    return 2   // every 2 beats
+        }
+    }
+
+    /// Longest hit in beats, so busy amounts leave gaps between hits.
+    var longestHitBeats: Double {
+        switch self {
+        case .subtle: return 2
+        case .low, .mid: return 4
         case .high: return 2
+        case .max: return 1
+        }
+    }
+
+    /// Bars at the end of each 4-bar buildup phrase that stutter.
+    var buildupStutterBars: Int { self == .high || self == .max ? 2 : 1 }
+
+    /// Bars between calm hits in a breakdown; nil = none.
+    var breakdownEveryBars: Int? {
+        switch self {
+        case .subtle: return nil
+        case .low, .mid: return 8
+        case .high, .max: return 4
+        }
+    }
+
+    /// Shown in the menus: how often it fires in a groove.
+    public var summary: String {
+        switch self {
+        case .subtle: return "every 8 bars"
+        case .low:    return "every 4 bars"
+        case .mid:    return "every 2 bars"
+        case .high:   return "every bar"
+        case .max:    return "every 2 beats"
         }
     }
 }
@@ -45,9 +80,10 @@ public struct AutopilotSettings: Codable, Equatable, Sendable {
 /// only made when a new beat starts, so every hit begins on the beat grid and lasts a whole
 /// number of beats. What fires depends on the song section:
 /// - **drop:** a big hit for a bar as the drop lands, then hits twice as often as in a groove
-/// - **buildup:** the last bar of each 4-bar phrase stutters (1/8, then 1/16 for the last two beats)
-/// - **groove:** one hit on the bar line every 2 / 4 / 8 bars (amount high / mid / low)
-/// - **breakdown:** a soft, calm effect every 8 bars, or nothing on low
+/// - **buildup:** the end of each 4-bar phrase stutters (1/8, then 1/16 for the last two beats);
+///   the last bar, or the last two on high / max
+/// - **groove:** a hit every 8 bars … every 2 beats (amount subtle … max, see `AutopilotAmount`)
+/// - **breakdown:** a soft, calm effect every 8 or 4 bars, or nothing on subtle
 ///
 /// A manual punch-in pauses it for four bars, so it never fights the player.
 /// Deterministic for a given seed (tests).
@@ -134,8 +170,8 @@ public struct Autopilot: Sendable {
 
         switch audio.section {
         case .buildup:
-            // Last bar of each 4-bar phrase: stutter, tighter on the last two beats.
-            guard bar % 4 == 3 else { return }
+            // End of each 4-bar phrase: stutter, tighter on the last two beats of each bar.
+            guard bar % 4 >= 4 - settings.amount.buildupStutterBars else { return }
             let stutter: PunchInFXKind = beatInBar < 2 ? .beatStutterEighth : .beatStutterSixteenth
             if candidates.contains(stutter) {
                 fire(stutter, beats: 1, strength: strength, at: beatIndex)
@@ -143,12 +179,15 @@ public struct Autopilot: Sendable {
                 fire(pick(from: candidates, preferring: [.zoomPunch, .feedbackTunnel]), beats: 4, strength: strength, at: beatIndex)
             }
         case .groove, .drop:
-            let every = max(1, settings.amount.grooveEveryBars / (audio.section == .drop ? 2 : 1))
-            guard beatInBar == 0, bar % every == 0 else { return }
-            let length = [1.0, 2.0, 4.0][Int(rng.next() % 3)]
+            let every = max(1, settings.amount.grooveEveryBeats / (audio.section == .drop ? 2 : 1))
+            guard ((beatIndex % every) + every) % every == 0 else { return }
+            // Never longer than half the gap to the next hit (but at least a beat).
+            let longest = min(settings.amount.longestHitBeats, max(1, Double(every) / 2))
+            let lengths = [1.0, 2.0, 4.0].filter { $0 <= longest }
+            let length = lengths[Int(rng.next() % UInt64(lengths.count))]
             fire(pick(from: candidates, preferring: []), beats: length, strength: strength, at: beatIndex)
         case .breakdown:
-            guard settings.amount != .low, beatInBar == 0, bar % 8 == 0 else { return }
+            guard let everyBars = settings.amount.breakdownEveryBars, beatInBar == 0, bar % everyBars == 0 else { return }
             let calm = candidates.filter { Self.calmHits.contains($0) }
             guard !calm.isEmpty else { return }
             fire(pick(from: calm, preferring: []), beats: 4, strength: min(strength, 0.55), at: beatIndex)

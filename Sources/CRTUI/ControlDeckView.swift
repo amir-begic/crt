@@ -617,9 +617,9 @@ public struct ControlDeckView: View {
                     engine.setAutopilotAmount(amount)
                 } label: {
                     if amount == engine.preset.autopilot.amount {
-                        Label(amount.rawValue, systemImage: "checkmark")
+                        Label("\(amount.rawValue) · \(amount.summary)", systemImage: "checkmark")
                     } else {
-                        Text(amount.rawValue)
+                        Text("\(amount.rawValue) · \(amount.summary)")
                     }
                 }
             }

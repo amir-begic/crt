@@ -71,9 +71,9 @@ public struct PunchInSettingsView: View {
                         legend: "amount",
                         items: AutopilotAmount.allCases,
                         selection: engine.preset.autopilot.amount,
-                        title: { $0.rawValue },
+                        title: { "\($0.rawValue) · \($0.summary)" },
                         onSelect: { engine.setAutopilotAmount($0) },
-                        minWidth: 140
+                        minWidth: 220
                     )
                     Text("uses the effects on the pads above that have \"autopilot may use\" ticked. strobe and blackout are off by default.")
                         .font(T.legend)

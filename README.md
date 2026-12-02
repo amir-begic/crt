@@ -7,7 +7,7 @@ A native macOS live visual engine for DJ sets, built with **Swift, Metal, AVFoun
 - **Clips and overlays in ProRes:** imported videos (`.mov`, `.mp4`) are transcoded in the background to intra-frame **ProRes 422 LT/Proxy**, or **ProRes 4444** for overlays with alpha. Playback uses `AVPlayer` with IOSurface-backed frames wrapped into Metal textures without a copy. Each pad's first frame is decoded ahead of time, so a clip switch shows the new picture at once; motion follows a moment later, once the player is ready.
 - **Audio reactivity without loopback drivers:** captures Rekordbox through a macOS 14.2+ **CoreAudio process tap** (no BlackHole needed), falls back to the system mix while Rekordbox isn't running, or uses a hardware line-in. A `vDSP` analyzer computes 6-band energy, onsets and a breakdown → buildup → drop state.
 - **Beat sync:** by default follows the tempo of the music itself, with tap tempo, ×2 / ÷2 and phase nudge as overrides. **Ableton Link** is available as an alternative clock. **Pro DJ Link** (CDJ network beat packets) is experimental and untested (see the limits below).
-- **Metal render pipeline:** two video decks with transitions (crossfade, luma wipe, liquid melt, feedback smear), an alpha overlay layer, audio-reactive glitch generators (datamosh, bitcrush, pixel drip, sparkle, window cascade), feedback trails and a master FX stack (CRT, VHS, liquid warp, strobe, plus the punch-ins below). Compositing runs in 16-bit float linear light; the output is sRGB-encoded 8-bit.
+- **Metal render pipeline:** two video decks with transitions (crossfade, luma wipe, liquid melt, feedback smear), an alpha overlay layer, audio-reactive glitch generators (datamosh, bitcrush, pixel drip, sparkle, window cascade) and generative sources (plasma, moiré, acid tunnel, bad signal), feedback trails and a master FX stack (CRT, VHS, liquid warp, strobe, plus the punch-ins below). Compositing runs in 16-bit float linear light; the output is sRGB-encoded 8-bit.
 - **Pad controller over MIDI:** four 12-pad groups (clips, overlays, momentary punch-in FX with velocity, scenes), **MIDI Learn** for any note or CC, a raw MIDI monitor, and a 3×4 pad mirror. The default mapping matches the K.O. II's pad layout; other controllers work through MIDI Learn.
 - **Live use:** a Control Deck window plus a clean fullscreen output on a second display (HDMI/projector) with hot-plug recovery, a **LIVE LOCK** mode (keeps the app from napping and blocks background transcoding), and `.crtset` show presets.
 
@@ -166,7 +166,18 @@ Some of the effects in more detail:
 When you're busy at the decks, **autopilot** plays the punch-ins for you, in time with the music. Turn it on with the **autopilot** key in the top bar, the **`.`** key in group D on the K.O. II, or bind any note or knob with **right-click → midi learn autopilot**.
 
 - **On the beat:** hits start on a beat and last 1, 2 or 4 beats.
-- **Follows the track:** a big hit for a bar when a drop lands; 1/8 then 1/16 stutters in the last bar of each 4-bar phrase of a buildup; one hit on the bar line every 8 / 4 / 2 bars in a groove (amount low / mid / high, twice as often in a drop); a soft, calm effect every 8 bars in a breakdown (nothing on low). Strength follows the energy of the music.
+- **Follows the track:** a big hit for a bar when a drop lands; 1/8 then 1/16 stutters at the end of each 4-bar phrase of a buildup; regular hits in a groove (twice as often in a drop); a soft, calm effect in a breakdown. Strength follows the energy of the music.
+- **Amount** (right-click the key, or Settings):
+
+  | amount | groove | drop | buildup stutter | breakdown |
+  | :--- | :--- | :--- | :--- | :--- |
+  | subtle | every 8 bars | every 4 bars | last bar | none |
+  | low | every 4 bars | every 2 bars | last bar | every 8 bars |
+  | mid | every 2 bars | every bar | last bar | every 8 bars |
+  | high | every bar | every 2 beats | last 2 bars | every 4 bars |
+  | max | every 2 beats | every beat | last 2 bars | every 4 bars |
+
+  Hits are shorter on the busy amounts, so they still read as separate hits.
 - **Uses your pads:** it picks from the effects on the group C pads, never the same one twice in a row. Untick **autopilot may use** for an effect in **Settings (⌘,)** to leave it out. Strobe and Blackout are left out by default.
 - **You stay in charge:** hitting a punch-in yourself pauses autopilot for four bars.
 - **Visible:** while it's on, the key is lit, the preview gets an orange border (also the pop-out preview over fullscreen DJ software) and the pads light up as it plays them.
