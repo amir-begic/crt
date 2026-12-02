@@ -17,7 +17,7 @@
 | **C** | 60–71 | **Punch-in FX** (momentary, velocity-sensitive): hold to engage the pad's effect. Default: CRT Overdrive, VHS Tear, Glyph, Beat Strobe, Code (ASCII art), 1/8 and 1/16 Stutter, RGB Split, Hue Flip, Tunnel, Zoom, Blackout. Reassign any pad from the 16-effect library (adds Tile, Slit-scan and Type flash) in **Settings (⌘,)** or the pad's right-click menu. |
 | **D** | 72–83 | **Scenes**: click an empty pad in the Control Deck to save the current look (clip, overlay, FX); hit it to recall. The recalled scene stays lit. |
 
-Tap tempo and ×2 / ÷2 are in the Control Deck's top bar.
+Tap tempo, ×2 / ÷2 and phase nudge (+ / −) are in the Control Deck's top bar.
 
 **Pad order:** the K.O. II numbers each group's notes from the bottom row up:
 

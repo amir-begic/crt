@@ -16,7 +16,7 @@
 
 3. **Beat clock (`CRTClock`)**
    - A `ClockSource` protocol with three sources:
-     - **Audio beat clock** (default): tempo and beat phase from the captured audio. `TempoEstimator` autocorrelates the last 8 s of onset strength four times a second, folds tempos into 80–160 BPM and finds the phase; `AudioBeatClockSource` turns that into a steady clock with locking, hold (breakdowns) and tap / ×2 / ÷2 overrides (phase nudge exists in the clock but has no control in the UI).
+     - **Audio beat clock** (default): tempo and beat phase from the captured audio. `TempoEstimator` autocorrelates the last 8 s of onset strength four times a second, folds tempos into 80–160 BPM and finds the phase; `AudioBeatClockSource` turns that into a steady clock with locking, hold (breakdowns) and tap / ×2 / ÷2 / phase-nudge overrides. A nudge is an offset on top of the detected phase, so it survives re-locking.
      - **Ableton Link:** the Link SDK (`Vendor/link` submodule, Link 3.1.5) through its `abl_link` C wrapper (`CAbletonLink` target). CRT only follows the session and never commits tempo. With no peers it runs its internal clock and the Control Deck shows `int clock`.
      - **Pro DJ Link** (experimental): listens for CDJ beat packets on UDP 50001 and takes their BPM. It doesn't apply pitch or align the phase yet, and hasn't been tested on CDJs.
    - Clip triggers are quantized to the beat grid (`scheduleClipTrigger`).
