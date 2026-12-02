@@ -234,14 +234,28 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
         return steps[min(steps.count - 1, Int(p * Float(steps.count)))]
     }
 
+    /// Pressure below which GLYPH and CODE stay at their finest size. A light K.O. II press sends
+    /// a velocity of about 0.2-0.4, which the even split put on the second step, so the finest
+    /// (the one that holds the picture best on the TV) was out of reach.
+    public static let finestBelowPressure: Float = 0.4
+
+    /// The first step for any press lighter than `finestBelowPressure`, the rest shared out evenly above it.
+    private static func stepLightFinest(_ pressure: Float, _ steps: [Float]) -> Float {
+        let p = min(max(pressure, 0), 1)
+        guard p >= finestBelowPressure, steps.count > 1 else { return steps[0] }
+        let rest = steps.count - 1
+        let t = (p - finestBelowPressure) / (1 - finestBelowPressure)
+        return steps[1 + min(rest - 1, Int(t * Float(rest)))]
+    }
+
     /// CODE character size for a pad pressure 0...1: glyph pixel size at 1080p, in whole steps so
     /// characters stay crisp. About 320, 160, 80, 46, 29 or 20 characters across.
     public static let codeCellScales: [Float] = [1, 2, 4, 7, 11, 16]
-    public static func codeCellScale(pressure: Float) -> Float { step(pressure, codeCellScales) }
+    public static func codeCellScale(pressure: Float) -> Float { stepLightFinest(pressure, codeCellScales) }
 
     /// GLYPH glyph size for a pad pressure 0...1 (glyph pixel size at 1080p, whole steps).
     public static let glyphCellScales: [Float] = [1, 2, 3, 5, 8]
-    public static func glyphCellScale(pressure: Float) -> Float { step(pressure, glyphCellScales) }
+    public static func glyphCellScale(pressure: Float) -> Float { stepLightFinest(pressure, glyphCellScales) }
 
     /// Stutter slice length in beats for a pad pressure: a hard press halves it.
     public func stutterDivision(pressure: Float) -> Double? {
