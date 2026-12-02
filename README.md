@@ -66,10 +66,10 @@ open Package.swift    # open in Xcode: scheme CRTApp, ⌘R to run, ⌘U to test 
 
 The Control Deck is styled as a dark instrument faceplate, inspired by Teenage Engineering hardware (no TE logos, product images or typefaces are used):
 
-- **One accent:** the glossy orange of the OB-4, `#EC4301`, sampled from the official product photo. Orange marks only what is live or armed: lit pads, the active group, LIVE LOCK, HDMI output, MIDI learn.
+- **One accent:** a glossy orange, `#EC4301`. Orange marks only what is live or armed: lit pads, the active group, LIVE LOCK, HDMI output, MIDI learn.
 - **Neutral faceplate:** near-black chassis and panels, warm off-white lowercase legends, numbered panels (`01 output`, `02 pads`, `03 fx`), black display windows for readouts.
 - **Hardware-style controls:** keys, key-styled menus, square LEDs, and faders with tick marks.
-- **Type:** [Doto](https://github.com/oliverlalan/Doto), a dot-matrix face with round dots like the OB-4's display, for the BPM, section and pad numbers; [Space Mono](https://github.com/googlefonts/spacemono) for everything else.
+- **Type:** [Doto](https://github.com/oliverlalan/Doto), a dot-matrix face with round dots, for the BPM, section and pad numbers; [Space Mono](https://github.com/googlefonts/spacemono) for everything else.
 
 All colors, fonts, spacing and control styles live in [`Sources/CRTUI/CRTTheme.swift`](Sources/CRTUI/CRTTheme.swift). Views don't hard-code visual values; change the tokens there.
 
