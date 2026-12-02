@@ -59,11 +59,25 @@ public struct AutopilotSettings: Codable, Equatable, Sendable {
 
     public static let defaultExcluded: Set<PunchInFXKind> = [.beatStrobe, .blackout]
 
+    /// What autopilot plays while `enabled`: punch-in FX, clip changes (group A) and scene
+    /// recalls (group D), each on its own switch.
+    public var punchIns: Bool = true
+    public var clips: Bool = true
+    public var scenes: Bool = true
+    /// Bars between clip changes (a phrase).
+    public var clipEveryBars: Int = 16
+    public static let clipPhraseChoices = [8, 16, 32]
+
     public init(enabled: Bool = false, amount: AutopilotAmount = .mid,
-                excluded: Set<PunchInFXKind> = AutopilotSettings.defaultExcluded) {
+                excluded: Set<PunchInFXKind> = AutopilotSettings.defaultExcluded,
+                punchIns: Bool = true, clips: Bool = true, scenes: Bool = true, clipEveryBars: Int = 16) {
         self.enabled = enabled
         self.amount = amount
         self.excluded = excluded
+        self.punchIns = punchIns
+        self.clips = clips
+        self.scenes = scenes
+        self.clipEveryBars = clipEveryBars
     }
 
     public init(from decoder: Decoder) throws {
@@ -71,6 +85,10 @@ public struct AutopilotSettings: Codable, Equatable, Sendable {
         enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
         amount = (try? c.decodeIfPresent(AutopilotAmount.self, forKey: .amount)) ?? .mid
         excluded = (try? c.decodeIfPresent(Set<PunchInFXKind>.self, forKey: .excluded)) ?? Self.defaultExcluded
+        punchIns = (try? c.decodeIfPresent(Bool.self, forKey: .punchIns)) ?? true
+        clips = (try? c.decodeIfPresent(Bool.self, forKey: .clips)) ?? true
+        scenes = (try? c.decodeIfPresent(Bool.self, forKey: .scenes)) ?? true
+        clipEveryBars = max(1, (try? c.decodeIfPresent(Int.self, forKey: .clipEveryBars)) ?? 16)
     }
 }
 
@@ -129,7 +147,7 @@ public struct Autopilot: Sendable {
         pool: [PunchInFXKind]
     ) {
         let position = beat.beatPosition
-        guard settings.enabled, !audio.isSilent, beat.isPlaying else {
+        guard settings.enabled, settings.punchIns, !audio.isSilent, beat.isPlaying else {
             active = nil
             lastBeatIndex = .min
             return

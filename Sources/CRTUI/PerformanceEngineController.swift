@@ -82,6 +82,8 @@ public final class PerformanceEngineController: ObservableObject {
         var speedMultiplier: Double = 1.0
         /// Plays punch-ins by itself when `preset.autopilot.enabled`; stepped every frame.
         var autopilot = Autopilot()
+        /// Changes clips and recalls scenes by itself (`preset.autopilot.clips` / `.scenes`).
+        var lookAutopilot = LookAutopilot()
         /// A scene recall gliding from the previous look to `preset.shaderParams`.
         var sceneGlide: SceneGlideState?
     }
@@ -513,7 +515,13 @@ public final class PerformanceEngineController: ObservableObject {
         }
     }
 
+    /// A clip pad pressed by hand (pauses clip/scene autopilot for a phrase).
     public func triggerClipPad(_ padIndex: Int) {
+        bridgeLock.withLock { $0.lookAutopilot.noteManualChange() }
+        scheduleClipPad(padIndex)
+    }
+
+    private func scheduleClipPad(_ padIndex: Int) {
         let grid = preset.quantizeGrid
         if let immediatePad = clockManager.scheduleClipTrigger(padIndex: padIndex, grid: grid) {
             executeClipSwitch(toPadIndex: immediatePad)
@@ -572,8 +580,11 @@ public final class PerformanceEngineController: ObservableObject {
     /// Recalls a scene: its clip, overlay, look and audio modulation. The master dimmer,
     /// crossfader, macros and auto switch stay as they are (`sceneLook(keepingGlobalsFrom:)`),
     /// and the look glides over a beat or a bar (`preset.sceneGlide`) unless set to cut.
-    public func recallScene(_ padIndex: Int) {
+    /// `byAutopilot`: autopilot chose it on beat 1 of a bar, so its clip switches at once instead
+    /// of waiting for the quantize grid, and it doesn't pause autopilot.
+    public func recallScene(_ padIndex: Int, byAutopilot: Bool = false) {
         guard let scene = preset.scenes.first(where: { $0.padIndex == padIndex }) else { return }
+        if !byAutopilot { bridgeLock.withLock { $0.lookAutopilot.noteManualChange() } }
         let current = preset.shaderParams
         preset.shaderParams = scene.shaderParams.sceneLook(keepingGlobalsFrom: current)
         if let routes = scene.modulationRoutes { preset.modulationRoutes = routes }
@@ -590,7 +601,9 @@ public final class PerformanceEngineController: ObservableObject {
         }
         syncPresetToBridge()
         activeScenePad = padIndex
-        if let clip = scene.clipPadIndex { triggerClipPad(clip) }
+        if let clip = scene.clipPadIndex {
+            if byAutopilot { executeClipSwitch(toPadIndex: clip) } else { scheduleClipPad(clip) }
+        }
         // Set the scene's overlay state rather than toggling it: recalling a scene whose overlay
         // is already showing keeps it, and a scene without one turns the current one off.
         if let ov = scene.overlayPadIndex {
@@ -795,11 +808,17 @@ public final class PerformanceEngineController: ObservableObject {
         // Under the lock: only advance the crossfade and copy the inputs (a small struct plus
         // copy-on-write arrays/dictionaries). The evaluation runs after the lock is released, so
         // main-thread edits never wait on it.
-        let (baseParams, routes, punchIns, speedMult) = bridgeLock.withLock { state in
+        let (baseParams, routes, punchIns, speedMult, lookAction) = bridgeLock.withLock { state in
             // Autopilot decides on the beat grid; its hit joins the manual punch-ins (a manual
             // hit of the same effect wins).
             state.autopilot.step(beat: beat, audio: audio, settings: state.preset.autopilot,
                                  pool: state.preset.punchInPads)
+            let lookAction = state.lookAutopilot.step(
+                beat: beat, audio: audio, settings: state.preset.autopilot,
+                clipPads: state.preset.clipSlots.map(\.padIndex),
+                scenePads: state.preset.scenes.map(\.padIndex),
+                currentClip: state.activeClipPad
+            )
             var punchIns = state.activePunchIns
             if let auto = state.autopilot.active, punchIns[auto.fx] == nil {
                 punchIns[auto.fx] = auto.strength
@@ -816,7 +835,17 @@ public final class PerformanceEngineController: ObservableObject {
                 if t >= 1 { state.sceneGlide = nil } else { params = glide.from.gliding(to: params, t: t) }
             }
             params.crossfader = state.crossfadeCurrent
-            return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier)
+            return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier, lookAction)
+        }
+
+        // Clip/scene autopilot: it decides on beat 1 of a bar, so a clip switches right away.
+        switch lookAction {
+        case .switchClip(let pad)?:
+            executeClipSwitch(toPadIndex: pad)
+        case .recallScene(let pad)?:
+            Task { @MainActor [weak self] in self?.recallScene(pad, byAutopilot: true) }
+        case nil:
+            break
         }
 
         let finalParams = baseParams.evaluated(audio: audio, beat: beat, routes: routes, activePunchIns: punchIns)
@@ -923,7 +952,10 @@ public final class PerformanceEngineController: ObservableObject {
 
             switch map.action {
             case .triggerClipPad(let pad):
-                let grid = bridgeLock.withLock { $0.preset.quantizeGrid }
+                let grid = bridgeLock.withLock { state in
+                    state.lookAutopilot.noteManualChange()
+                    return state.preset.quantizeGrid
+                }
                 if let immediate = clockManager.scheduleClipTrigger(padIndex: pad, grid: grid) {
                     executeClipSwitch(toPadIndex: immediate)
                 }
