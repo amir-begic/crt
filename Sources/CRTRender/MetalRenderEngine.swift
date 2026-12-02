@@ -72,10 +72,30 @@ public struct MetalFrameUniforms {
     /// GLYPH glyph pixel size at 1080p (took the old `_pad0` slot, so the layout is unchanged).
     public var glyphCellScale: Float = 2
 
+    // Must match the Metal `FrameUniforms` field for field (all 4-byte scalars).
+    public var tileCount: Float = 1
+    public var slitScanDepth: Float = 0
+    public var historyNewest: Int32 = 0
+    public var historyFilled: Int32 = 0
+    public var historyCapacity: Int32 = 0
+    public var typeFlashAmount: Float = 0
+    public var typeFlashSize: Float = 0.6
+    public var typeWordCount: Int32 = 0
+    public var sourceKind: Int32 = 0
+    public var sourceOpacity: Float = 1
+    public var sourceBlendMode: Int32 = 0
+    public var sourceColorRange: Float = 1
+    public var sourceColorAR: Float = 0
+    public var sourceColorAG: Float = 0
+    public var sourceColorAB: Float = 0
+    public var sourceColorBR: Float = 0
+    public var sourceColorBG: Float = 0
+    public var sourceColorBB: Float = 0
+
     public init() {}
 }
 
-/// Real-time GPU telemetry exposed to the MacBook Control Deck.
+/// Real-time GPU telemetry exposed to the Control Deck.
 public struct RenderTelemetry: Sendable {
     public var fps: Double = 60.0
     public var gpuFrameTimeMs: Double = 0.0
@@ -91,7 +111,7 @@ public struct RenderTelemetry: Sendable {
 }
 
 /// Low-latency Metal-backed `NSView` driving either the external HDMI fullscreen projector
-/// or the MacBook Control Deck live preview pane.
+/// or the Control Deck live preview pane.
 public final class MetalSurfaceView: NSView {
     public let metalLayer = CAMetalLayer()
 
@@ -141,11 +161,11 @@ public final class MetalSurfaceView: NSView {
     }
 }
 
-/// 16-bit linear HDR (`rgba16Float`) Metal 3 Render Graph for Apple Silicon M4.
+/// 16-bit linear HDR (`rgba16Float`) Metal 3 Render Graph for Apple Silicon.
 ///
 /// Renders the full dual-deck + overlay + procedural + feedback + CRT master pipeline ONCE
 /// per vsync inside a single `MTLCommandBuffer`, then zero-copy blits to both the external
-/// HDMI fullscreen output layer and the MacBook preview pane.
+/// HDMI fullscreen output layer and the Control Deck preview.
 public final class MetalRenderEngine: @unchecked Sendable {
     public let device: MTLDevice
     private let commandQueue: MTLCommandQueue
@@ -156,6 +176,22 @@ public final class MetalRenderEngine: @unchecked Sendable {
     private let feedbackPipeline: MTLRenderPipelineState
     private let masterFXPipeline: MTLRenderPipelineState
     private let blitPipeline: MTLRenderPipelineState
+    private let historyPipeline: MTLRenderPipelineState
+    private let preFXPipeline: MTLRenderPipelineState
+
+    // SLIT-SCAN frame history: a ring of downscaled recent frames (~0.8 s at 60 fps, ~64 MB).
+    static let historyCapacity = 48
+    static let historyFormat: MTLPixelFormat = .rg11b10Float
+    private let historyTexture: MTLTexture
+    private var historyNewest = 0
+    private var historyFilled = 0
+    /// Scene after TILE / SLIT-SCAN; only rendered while one of them is active.
+    private var preFXTexture: MTLTexture!
+
+    // TYPE FLASH word atlas: one 4:1 slice per word, rebuilt only when the words change.
+    static let typeSliceSize = (width: 2048, height: 512)
+    private let typeAtlasLock: OSAllocatedUnfairLock<(texture: MTLTexture, count: Int)>
+    private let emptyTypeAtlas: MTLTexture
 
     // 16-bit Linear HDR offscreen render targets
     private var renderWidth: Int = 1920
@@ -170,8 +206,10 @@ public final class MetalRenderEngine: @unchecked Sendable {
     private let waveformTexture: MTLTexture
     private let spectrumTexture: MTLTexture
 
-    // Presentable target layers (HDMI fullscreen + MacBook UI preview)
-    private let layerLock = OSAllocatedUnfairLock<(hdmi: CAMetalLayer?, preview: CAMetalLayer?)>(initialState: (nil, nil))
+    // Presentable target layers (HDMI fullscreen + Control Deck preview). CAMetalLayer isn't
+    // Sendable; the lock only hands the references from the main thread (attach) to the render
+    // thread, which is the only place that calls nextDrawable/present, so unchecked is safe.
+    private let layerLock = OSAllocatedUnfairLock<(hdmi: CAMetalLayer?, preview: CAMetalLayer?)>(uncheckedState: (nil, nil))
     public let telemetryBuffer = TripleBuffer<RenderTelemetry>(initialValue: RenderTelemetry())
 
     private var fpsWindowStart: CFTimeInterval = 0
@@ -207,6 +245,26 @@ public final class MetalRenderEngine: @unchecked Sendable {
         self.blitPipeline = try Self.makePipeline(
             device: gpu, library: library, fragment: "blit_output_fragment", pixelFormat: .bgra8Unorm
         )
+        self.historyPipeline = try Self.makePipeline(
+            device: gpu, library: library, fragment: "history_copy_fragment", pixelFormat: Self.historyFormat
+        )
+        self.preFXPipeline = try Self.makePipeline(
+            device: gpu, library: library, fragment: "punch_prefx_fragment", pixelFormat: .rgba16Float
+        )
+
+        let historyDesc = MTLTextureDescriptor()
+        historyDesc.textureType = .type2DArray
+        historyDesc.pixelFormat = Self.historyFormat
+        historyDesc.width = 768
+        historyDesc.height = 432
+        historyDesc.arrayLength = Self.historyCapacity
+        historyDesc.storageMode = .private
+        historyDesc.usage = [.renderTarget, .shaderRead]
+        self.historyTexture = gpu.makeTexture(descriptor: historyDesc)!
+
+        let emptyAtlas = Self.makeTypeAtlasTexture(device: gpu, slices: 1, width: 1, height: 1)
+        self.emptyTypeAtlas = emptyAtlas
+        self.typeAtlasLock = OSAllocatedUnfairLock(uncheckedState: (emptyAtlas, 0))
 
         // 1x1 black fallback texture
         let blackDesc = MTLTextureDescriptor.texture2DDescriptor(
@@ -238,11 +296,23 @@ public final class MetalRenderEngine: @unchecked Sendable {
     }
 
     public func attachHDMIOutputLayer(_ layer: CAMetalLayer?) {
-        layerLock.withLock { $0.hdmi = layer }
+        layerLock.withLockUnchecked { $0.hdmi = layer }
     }
 
     public func attachPreviewLayer(_ layer: CAMetalLayer?) {
-        layerLock.withLock { $0.preview = layer }
+        layerLock.withLockUnchecked { $0.preview = layer }
+    }
+
+    /// Detaches `layer` only if it is still the preview target. The preview moves between the
+    /// Control Deck and the pop-out window, and the view being torn down must not detach the
+    /// layer that has just taken over.
+    public func detachPreviewLayer(_ layer: CAMetalLayer) {
+        layerLock.withLockUnchecked { if $0.preview === layer { $0.preview = nil } }
+    }
+
+    /// The current preview target (tests only).
+    public var previewLayerForTesting: CAMetalLayer? {
+        layerLock.withLockUnchecked { $0.preview }
     }
 
     public func setRenderResolution(width: Int, height: Int) {
@@ -333,6 +403,16 @@ public final class MetalRenderEngine: @unchecked Sendable {
         uniforms.proceduralKind = params.proceduralKind.rawValue
         uniforms.proceduralOpacity = params.proceduralOpacity
         uniforms.proceduralBlendMode = params.proceduralBlendMode.rawValue
+        uniforms.sourceKind = params.sourceKind.rawValue
+        uniforms.sourceOpacity = params.sourceOpacity
+        uniforms.sourceBlendMode = params.sourceBlendMode.rawValue
+        uniforms.sourceColorRange = params.sourceColorRange
+        uniforms.sourceColorAR = params.sourceColorA.r
+        uniforms.sourceColorAG = params.sourceColorA.g
+        uniforms.sourceColorAB = params.sourceColorA.b
+        uniforms.sourceColorBR = params.sourceColorB.r
+        uniforms.sourceColorBG = params.sourceColorB.g
+        uniforms.sourceColorBB = params.sourceColorB.b
         uniforms.feedbackDecay = params.feedbackDecay
         uniforms.feedbackZoom = params.feedbackZoom
         uniforms.feedbackRotation = params.feedbackRotation
@@ -358,6 +438,19 @@ public final class MetalRenderEngine: @unchecked Sendable {
         uniforms.hasDeckA = texA != nil ? 1 : 0
         uniforms.hasDeckB = texB != nil ? 1 : 0
         uniforms.hasOverlay = texOv != nil ? 1 : 0
+        uniforms.tileCount = params.tileCount
+        uniforms.slitScanDepth = params.slitScanDepth
+        uniforms.typeFlashAmount = params.typeFlashAmount
+        uniforms.typeFlashSize = params.typeFlashSize
+
+        // This frame goes into the next history slice (written below, before the scene punch-ins).
+        historyNewest = (historyNewest + 1) % Self.historyCapacity
+        historyFilled = min(historyFilled + 1, Self.historyCapacity)
+        uniforms.historyNewest = Int32(historyNewest)
+        uniforms.historyFilled = Int32(historyFilled)
+        uniforms.historyCapacity = Int32(Self.historyCapacity)
+        let typeAtlas = typeAtlasLock.withLockUnchecked { $0 }
+        uniforms.typeWordCount = Int32(typeAtlas.count)
 
         guard let cmdBuffer = commandQueue.makeCommandBuffer() else { return }
 
@@ -389,17 +482,44 @@ public final class MetalRenderEngine: @unchecked Sendable {
         }
         feedbackPingIndex = 1 - feedbackPingIndex
 
-        // Pass 3: Master FX Stack (CRT, VHS Glitch, Liquid Warp, Code, Hue Flip, rolloff, sRGB encode) -> masterOutputTexture
-        if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: masterOutputTexture) {
-            enc.setRenderPipelineState(masterFXPipeline)
-            enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalFrameUniforms>.stride, index: 0)
+        // Pass 2b: Downscaled copy of the scene into the frame history (for SLIT-SCAN)
+        let historyPass = MTLRenderPassDescriptor()
+        historyPass.colorAttachments[0].texture = historyTexture
+        historyPass.colorAttachments[0].slice = historyNewest
+        historyPass.colorAttachments[0].loadAction = .dontCare
+        historyPass.colorAttachments[0].storeAction = .store
+        if let enc = cmdBuffer.makeRenderCommandEncoder(descriptor: historyPass) {
+            enc.setRenderPipelineState(historyPipeline)
             enc.setFragmentTexture(nextFeedback, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         }
 
-        // Pass 4: Zero-Copy Blit to External HDMI Fullscreen & MacBook Control Preview
-        let targets = layerLock.withLock { $0 }
+        // Pass 2c: Scene punch-ins (TILE, SLIT-SCAN) -> preFXTexture, only while active
+        var masterScene: MTLTexture = nextFeedback
+        if params.tileCount > 1.01 || params.slitScanDepth > 0.5,
+           let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: preFXTexture) {
+            enc.setRenderPipelineState(preFXPipeline)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalFrameUniforms>.stride, index: 0)
+            enc.setFragmentTexture(nextFeedback, index: 0)
+            enc.setFragmentTexture(historyTexture, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+            masterScene = preFXTexture
+        }
+
+        // Pass 3: Master FX Stack (CRT, VHS Glitch, Liquid Warp, Code, Type, Hue Flip, rolloff, sRGB encode) -> masterOutputTexture
+        if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: masterOutputTexture) {
+            enc.setRenderPipelineState(masterFXPipeline)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalFrameUniforms>.stride, index: 0)
+            enc.setFragmentTexture(masterScene, index: 0)
+            enc.setFragmentTexture(typeAtlas.texture, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+
+        // Pass 4: Zero-Copy Blit to External HDMI Fullscreen & Control Deck Preview
+        let targets = layerLock.withLockUnchecked { $0 }
 
         if let hdmiLayer = targets.hdmi, let drawable = hdmiLayer.nextDrawable() {
             if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: drawable.texture) {
@@ -468,6 +588,75 @@ public final class MetalRenderEngine: @unchecked Sendable {
         outDesc.storageMode = .private
         outDesc.usage = [.renderTarget, .shaderRead]
         self.masterOutputTexture = device.makeTexture(descriptor: outDesc)!
+
+        let preDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false
+        )
+        preDesc.storageMode = .private
+        preDesc.usage = [.renderTarget, .shaderRead]
+        self.preFXTexture = device.makeTexture(descriptor: preDesc)!
+    }
+
+    // MARK: - TYPE FLASH words
+
+    /// Renders `words` (up to 16) into the TYPE FLASH atlas, one slice per word, each centred and
+    /// fitted to a 4:1 box. Call when the words change (not per frame); the render thread picks
+    /// up the new atlas on its next frame. `font` sets the face (size is chosen per word); nil
+    /// uses a heavy system font.
+    public func setTypeFlashWords(_ words: [String], font: CTFont?) {
+        let cleaned = words.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.prefix(16)
+        guard !cleaned.isEmpty else {
+            typeAtlasLock.withLockUnchecked { $0 = (emptyTypeAtlas, 0) }
+            return
+        }
+        let (w, h) = Self.typeSliceSize
+        let atlas = Self.makeTypeAtlasTexture(device: device, slices: cleaned.count, width: w, height: h)
+        let baseFont = font ?? (NSFont.systemFont(ofSize: 100, weight: .black) as CTFont)
+        var pixels = [UInt8](repeating: 0, count: w * h)
+        for (slice, word) in cleaned.enumerated() {
+            for i in pixels.indices { pixels[i] = 0 }
+            pixels.withUnsafeMutableBytes { raw in
+                guard let ctx = CGContext(
+                    data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ) else { return }
+                Self.drawFitted(word, font: baseFont, in: ctx, width: CGFloat(w), height: CGFloat(h))
+            }
+            atlas.replace(
+                region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, slice: slice,
+                withBytes: pixels, bytesPerRow: w, bytesPerImage: w * h
+            )
+        }
+        typeAtlasLock.withLockUnchecked { $0 = (atlas, cleaned.count) }
+    }
+
+    private static func drawFitted(_ word: String, font: CTFont, in ctx: CGContext, width: CGFloat, height: CGFloat) {
+        func line(size: CGFloat) -> CTLine {
+            let sized = CTFontCreateCopyWithAttributes(font, size, nil, nil)
+            let text = NSAttributedString(string: word, attributes: [
+                .font: sized, .foregroundColor: CGColor(gray: 1, alpha: 1),
+            ])
+            return CTLineCreateWithAttributedString(text)
+        }
+        let probe = line(size: 100)
+        let bounds = CTLineGetImageBounds(probe, ctx)
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let scale = min(width * 0.94 / bounds.width, height * 0.86 / bounds.height)
+        let fitted = line(size: 100 * scale)
+        let fb = CTLineGetImageBounds(fitted, ctx)
+        ctx.textPosition = CGPoint(x: (width - fb.width) / 2 - fb.minX, y: (height - fb.height) / 2 - fb.minY)
+        CTLineDraw(fitted, ctx)
+    }
+
+    private static func makeTypeAtlasTexture(device: MTLDevice, slices: Int, width: Int, height: Int) -> MTLTexture {
+        let desc = MTLTextureDescriptor()
+        desc.textureType = .type2DArray
+        desc.pixelFormat = .r8Unorm
+        desc.width = width
+        desc.height = height
+        desc.arrayLength = max(1, slices)
+        desc.usage = [.shaderRead]
+        return device.makeTexture(descriptor: desc)!
     }
 
     /// Test-only: copies the last rendered frame (8-bit BGRA, sRGB-encoded) into memory. Runs on

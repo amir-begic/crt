@@ -12,6 +12,11 @@ struct CRTApp: App {
         Settings {
             PunchInSettingsView(engine: appDelegate.engine)
         }
+        .commands {
+            CommandGroup(after: .toolbar) {
+                PreviewPopoutCommand(engine: appDelegate.engine)
+            }
+        }
     }
 }
 
@@ -30,7 +35,16 @@ final class CRTAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
 
         engine.startEngine()
+        engine.restorePreviewPopout()
+        if Self.testKitRequested { engine.loadTestKit() }
         scheduleSnapshotIfRequested(of: window)
+    }
+
+    /// Development aid: `--test-kit` (or `CRT_TEST_KIT=1`) fills every clip, overlay, punch-in
+    /// and scene pad with generated test media, e.g. `open dist/CRT.app --args --test-kit`.
+    private static var testKitRequested: Bool {
+        CommandLine.arguments.contains("--test-kit")
+            || ProcessInfo.processInfo.environment["CRT_TEST_KIT"].map { !$0.isEmpty && $0 != "0" } == true
     }
 
     /// Development aid: `CRT_SNAPSHOT=/path/out.png` renders the Control Deck window to a PNG
@@ -55,6 +69,7 @@ final class CRTAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         // Synchronous: a deferred Task would never run before the process exits.
+        engine.prepareForTermination()
         engine.stopEngine()
     }
 
@@ -90,5 +105,17 @@ final class CRTAppDelegate: NSObject, NSApplicationDelegate {
             window.center()
         }
         return window
+    }
+}
+
+/// View menu: pop the output preview out into a floating window (⌘⇧P), or dock it back.
+private struct PreviewPopoutCommand: View {
+    @ObservedObject var engine: PerformanceEngineController
+
+    var body: some View {
+        Button(engine.isPreviewPoppedOut ? "Dock Preview" : "Pop Out Preview") {
+            engine.togglePreviewPopout()
+        }
+        .keyboardShortcut("p", modifiers: [.command, .shift])
     }
 }

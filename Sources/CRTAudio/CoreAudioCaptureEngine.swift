@@ -29,6 +29,8 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
     public let textureBuffer = TripleBuffer<AudioTexturePayload>(initialValue: .empty)
     /// Onset-strength history for the audio-detected beat clock.
     public let onsetHistory = OnsetHistory()
+    /// Kick / snare / bass per frame, for the clock's downbeat detection.
+    public let beatFeatures = BeatFeatureHistory()
 
     private let dsp = AudioAnalyzerDSP()
     private var activeSource: AudioInputSourceKind = .rekordboxProcessTap
@@ -54,6 +56,7 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
 
     public init() {
         dsp.onsetHistory = onsetHistory
+        dsp.beatFeatures = beatFeatures
         installProcessListListener()
     }
 
@@ -70,6 +73,7 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
         activeSource = source
         // Frames are timed by their position before the newest one, so a gap would skew them.
         onsetHistory.reset()
+        beatFeatures.reset()
 
         switch source {
         case .rekordboxProcessTap:

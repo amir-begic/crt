@@ -14,6 +14,8 @@ public struct MetalPreviewView: NSViewRepresentable {
         self.renderEngine = renderEngine
     }
 
+    public func makeCoordinator() -> MetalRenderEngine { renderEngine }
+
     public func makeNSView(context: Context) -> MetalSurfaceView {
         let view = MetalSurfaceView(device: renderEngine.device, lowLatencyDoubleBuffer: false)
         renderEngine.attachPreviewLayer(view.metalLayer)
@@ -22,6 +24,12 @@ public struct MetalPreviewView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: MetalSurfaceView, context: Context) {
         // Drawable size is maintained by MetalSurfaceView.layout(); nothing to sync here.
+    }
+
+    /// Releases the preview target when the deck preview goes away (e.g. popped out), unless
+    /// the pop-out window has already taken it over.
+    public static func dismantleNSView(_ nsView: MetalSurfaceView, coordinator: MetalRenderEngine) {
+        coordinator.detachPreviewLayer(nsView.metalLayer)
     }
 }
 
@@ -63,6 +71,11 @@ public struct ControlDeckView: View {
 
     // MARK: - Transport strip
 
+    /// Phase nudge per click in beats: a fine step, or a whole beat while ⌥ is held.
+    static func nudgeStep(optionHeld: Bool = NSEvent.modifierFlags.contains(.option)) -> Double {
+        optionHeld ? 1.0 : 0.04
+    }
+
     /// Input key legend: what is actually being captured.
     static func inputLabel(_ target: CaptureTarget) -> String {
         switch target {
@@ -87,7 +100,7 @@ public struct ControlDeckView: View {
             wordmark
 
             DisplayWindow(padding: S.m, height: CRTTheme.Size.displayHeight) {
-                BeatReadout(monitor: engine.monitor)
+                BeatReadout(monitor: engine.monitor, onSetDownbeat: { engine.clockManager.setDownbeat() })
             }
             .fixedSize()
 
@@ -106,6 +119,23 @@ public struct ControlDeckView: View {
                     .help("Halve the tempo")
             }
             .fixedSize()
+
+            // Phase nudge: a small step per click to line the beat up with the music, or a
+            // whole beat with ⌥ to move the downbeat (beat 1 isn't detected).
+            VStack(spacing: S.xxs) {
+                Button("+") { engine.clockManager.nudgePhase(beats: Self.nudgeStep()) }
+                    .buttonStyle(KeyButtonStyle(minWidth: 28, compact: true))
+                    .help("Nudge the beat forward (⌥-click: one whole beat)")
+                Button("−") { engine.clockManager.nudgePhase(beats: -Self.nudgeStep()) }
+                    .buttonStyle(KeyButtonStyle(minWidth: 28, compact: true))
+                    .help("Nudge the beat back (⌥-click: one whole beat)")
+            }
+            .fixedSize()
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("phase nudge")
+
+            autopilotKey
+            cleanKey
 
             KeyMenu(
                 legend: "clock",
@@ -238,7 +268,23 @@ public struct ControlDeckView: View {
                             title: { $0.displayName.lowercased() },
                             set: { mode in engine.commitPresetEdit { $0.shaderParams.morphMode = mode } })
 
-                LegendRule(title: "procedural")
+                LegendRule(title: "source")
+                    .padding(.top, S.xs)
+                labeledMenu("generator",
+                            items: SourceGeneratorKind.allCases,
+                            selection: engine.preset.shaderParams.sourceKind,
+                            title: { $0.displayName.lowercased() },
+                            set: { kind in engine.commitPresetEdit { $0.shaderParams.sourceKind = kind } })
+                labeledMenu("blend",
+                            items: OverlayBlendMode.allCases,
+                            selection: engine.preset.shaderParams.sourceBlendMode,
+                            title: { $0.displayName.lowercased() },
+                            set: { mode in engine.commitPresetEdit { $0.shaderParams.sourceBlendMode = mode } })
+                fader("opacity", \.shaderParams.sourceOpacity, range: 0...1)
+                fader("color range", \.shaderParams.sourceColorRange, range: 0...1)
+                sourceColorsRow
+
+                LegendRule(title: "glitch")
                     .padding(.top, S.xs)
                 labeledMenu("generator",
                             items: ProceduralGeneratorKind.allCases,
@@ -277,7 +323,23 @@ public struct ControlDeckView: View {
 
     private var previewMonitor: some View {
         let hdmiActive = engine.selectedOutputScreenIndex != nil
-        return MetalPreviewView(renderEngine: engine.renderEngine)
+        let autopilotOn = engine.preset.autopilot.enabled
+        return Group {
+            if engine.isPreviewPoppedOut {
+                // The preview is in the floating window; offer to bring it back.
+                VStack(spacing: S.s) {
+                    Text("preview popped out")
+                        .font(T.displaySmall)
+                        .foregroundStyle(P.displayDim)
+                    Button("dock") { engine.dockPreview() }
+                        .buttonStyle(KeyButtonStyle(minWidth: 44, compact: true))
+                        .help("Bring the preview back into the Control Deck (⌘⇧P)")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                MetalPreviewView(renderEngine: engine.renderEngine)
+            }
+        }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .background(P.display)
             .clipShape(RoundedRectangle(cornerRadius: CRTTheme.Radius.display))
@@ -285,7 +347,10 @@ public struct ControlDeckView: View {
             .background(P.display, in: RoundedRectangle(cornerRadius: CRTTheme.Radius.key))
             .overlay(
                 RoundedRectangle(cornerRadius: CRTTheme.Radius.key)
-                    .strokeBorder(hdmiActive ? P.orange : P.rule, lineWidth: hdmiActive ? 1.5 : CRTTheme.Size.hairline)
+                    .strokeBorder(
+                        hdmiActive || autopilotOn ? P.orange : P.rule,
+                        lineWidth: autopilotOn ? 4 : (hdmiActive ? 1.5 : CRTTheme.Size.hairline)
+                    )
             )
             .overlay(alignment: .topLeading) {
                 HStack(spacing: S.xs + S.xxs) {
@@ -293,6 +358,11 @@ public struct ControlDeckView: View {
                     Text(hdmiActive ? "on air" : "preview")
                         .font(T.displaySmall)
                         .foregroundStyle(hdmiActive ? P.displayText : P.displayDim)
+                    if autopilotOn {
+                        Text("· auto")
+                            .font(T.displaySmall)
+                            .foregroundStyle(P.orange)
+                    }
                 }
                 .padding(.horizontal, S.s)
                 .padding(.vertical, S.xs + S.xxs)
@@ -301,6 +371,14 @@ public struct ControlDeckView: View {
                 TelemetryReadout(monitor: engine.monitor)
                     .padding(.horizontal, S.s)
                     .padding(.vertical, S.xs + S.xxs)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !engine.isPreviewPoppedOut {
+                    Button("pop out") { engine.popOutPreview() }
+                        .buttonStyle(KeyButtonStyle(minWidth: 44, compact: true))
+                        .help("Show the preview in a floating window that stays on top of fullscreen apps (⌘⇧P)")
+                        .padding(S.s)
+                }
             }
     }
 
@@ -492,26 +570,135 @@ public struct ControlDeckView: View {
             }
 
         case .d:
-            let scene = engine.preset.scenes.first(where: { $0.padIndex == padIndex })
-            PadKey(
-                keyCap: keyCap,
-                title: scene?.name.lowercased() ?? "scene \(padIndex + 1)",
-                subtitle: scene != nil ? "click to recall" : "click to save",
-                thumbnailPath: nil,
-                isEmpty: scene == nil,
-                state: .idle
-            )
-            .onTapGesture {
-                if scene != nil {
-                    engine.recallScene(padIndex)
-                } else {
-                    engine.captureCurrentScene(toPad: padIndex)
+            switch ShowPreset.groupDActionPads[padIndex] {
+            case .toggleAutopilot: autopilotPad(keyCap: keyCap)
+            case .cleanOutput: cleanPad(keyCap: keyCap)
+            default: scenePad(keyCap: keyCap, padIndex: padIndex)
+            }
+        }
+    }
+
+    /// Group D "0" on the K.O. II: clean, flashes when it fires.
+    private func cleanPad(keyCap: String) -> some View {
+        PadKey(
+            keyCap: keyCap,
+            title: "clean",
+            subtitle: "drop all fx",
+            thumbnailPath: nil,
+            isEmpty: false,
+            state: engine.isCleanFlashing ? .lit : .idle
+        )
+        .onTapGesture { engine.cleanOutput() }
+    }
+
+    /// Group D "." on the K.O. II: autopilot on/off, lit while on.
+    private func autopilotPad(keyCap: String) -> some View {
+        let settings = engine.preset.autopilot
+        return PadKey(
+            keyCap: keyCap,
+            title: "autopilot",
+            subtitle: settings.enabled ? "on · \(settings.amount.rawValue)" : "off",
+            thumbnailPath: nil,
+            isEmpty: false,
+            state: settings.enabled ? .lit : .idle
+        )
+        .onTapGesture { engine.toggleAutopilot() }
+        .contextMenu { autopilotMenu }
+    }
+
+    @ViewBuilder
+    private func scenePad(keyCap: String, padIndex: Int) -> some View {
+        let scene = engine.preset.scenes.first(where: { $0.padIndex == padIndex })
+        PadKey(
+            keyCap: keyCap,
+            title: scene?.name.lowercased() ?? "scene \(keyCap)",
+            subtitle: scene?.summary() ?? "click to save",
+            thumbnailPath: nil,
+            isEmpty: scene == nil,
+            state: scene != nil && engine.activeScenePad == padIndex ? .lit : .idle
+        )
+        .onTapGesture {
+            if scene != nil {
+                engine.recallScene(padIndex)
+            } else {
+                engine.captureCurrentScene(toPad: padIndex)
+            }
+        }
+        .help(scene == nil
+              ? "Click to save the current look here: clip, overlay, generator, FX and audio modulation."
+              : "Click to recall. Right-click to update it with the current look, clear it, or set the scene transition.")
+        .contextMenu {
+            Button(scene == nil ? "save current look here" : "update with current look") {
+                engine.captureCurrentScene(toPad: padIndex)
+            }
+            if scene != nil {
+                Button("clear scene") { engine.clearScene(padIndex) }
+            }
+            Menu("scene transition") {
+                ForEach(SceneGlide.allCases, id: \.self) { glide in
+                    Button {
+                        engine.setSceneGlide(glide)
+                    } label: {
+                        if glide == engine.preset.sceneGlide {
+                            Label(glide.title, systemImage: "checkmark")
+                        } else {
+                            Text(glide.title)
+                        }
+                    }
                 }
             }
+            Button("midi learn pad") { engine.armMIDILearn(for: .recallScene(padIndex), mode: .latch, label: "Scene \(keyCap)") }
+        }
+    }
+
+
+    // MARK: - Autopilot
+
+    /// Plays the punch-ins by itself; lit while on. Right-click: amount and MIDI Learn.
+    private var autopilotKey: some View {
+        let settings = engine.preset.autopilot
+        return Button(settings.enabled ? "auto \(settings.amount.rawValue)" : "autopilot") {
+            engine.toggleAutopilot()
+        }
+        .buttonStyle(KeyButtonStyle(isLit: settings.enabled, minWidth: 92))
+        .fixedSize()
+        .help("Autopilot: fire punch-in FX automatically to the music. Right-click for amount and MIDI Learn. K.O. II: group D \".\"")
+        .contextMenu { autopilotMenu }
+    }
+
+    /// Drops every FX back to a clean picture; flashes when it fires.
+    private var cleanKey: some View {
+        Button("clean") { engine.cleanOutput() }
+            .buttonStyle(KeyButtonStyle(isLit: engine.isCleanFlashing, minWidth: 56))
+            .fixedSize()
+            .help("Clean: drop all punch-ins, the overlay and the glitch generator, and go back to calm settings. The clip keeps playing; autopilot pauses for four bars. K.O. II: group D \"0\"")
             .contextMenu {
-                Button("save current scene here") { engine.captureCurrentScene(toPad: padIndex) }
-                Button("midi learn pad") { engine.armMIDILearn(for: .recallScene(padIndex), mode: .latch, label: "Scene \(padIndex + 1)") }
+                Button("midi learn clean") {
+                    engine.armMIDILearn(for: .cleanOutput, mode: .toggle, label: "Clean")
+                }
             }
+    }
+
+    @ViewBuilder
+    private var autopilotMenu: some View {
+        Menu("amount") {
+            ForEach(AutopilotAmount.allCases, id: \.self) { amount in
+                Button {
+                    engine.setAutopilotAmount(amount)
+                } label: {
+                    if amount == engine.preset.autopilot.amount {
+                        Label("\(amount.rawValue) · \(amount.summary)", systemImage: "checkmark")
+                    } else {
+                        Text("\(amount.rawValue) · \(amount.summary)")
+                    }
+                }
+            }
+        }
+        Button("choose effects… (settings)") {
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        }
+        Button("midi learn autopilot") {
+            engine.armMIDILearn(for: .toggleAutopilot, mode: .toggle, label: "Autopilot")
         }
     }
 
@@ -588,6 +775,44 @@ public struct ControlDeckView: View {
             range: range,
             onPreview: { v in engine.previewPresetEdit { $0[keyPath: keyPath] = v } },
             onCommit: { v in engine.commitPresetEdit { $0[keyPath: keyPath] = v } }
+        )
+    }
+
+    /// The plasma palette's two accent colors, with a reset to the original orange / cyan.
+    private var sourceColorsRow: some View {
+        HStack(spacing: S.s) {
+            Text("colors")
+                .font(T.legend)
+                .foregroundStyle(P.inkSecondary)
+                .frame(width: 104, alignment: .leading)
+            ColorPicker("color a", selection: sourceColorBinding(\.shaderParams.sourceColorA), supportsOpacity: false)
+                .labelsHidden()
+            ColorPicker("color b", selection: sourceColorBinding(\.shaderParams.sourceColorB), supportsOpacity: false)
+                .labelsHidden()
+            Button("reset") {
+                engine.commitPresetEdit {
+                    $0.shaderParams.sourceColorA = .plasmaOrange
+                    $0.shaderParams.sourceColorB = .plasmaCyan
+                }
+            }
+            .buttonStyle(.plain)
+            .font(T.legend)
+            .foregroundStyle(P.inkSecondary)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func sourceColorBinding(_ keyPath: WritableKeyPath<ShowPreset, PaletteColor>) -> Binding<Color> {
+        Binding(
+            get: {
+                let c = engine.preset[keyPath: keyPath]
+                return Color(.sRGB, red: Double(c.r), green: Double(c.g), blue: Double(c.b))
+            },
+            set: { color in
+                guard let ns = NSColor(color).usingColorSpace(.sRGB) else { return }
+                let picked = PaletteColor(r: Float(ns.redComponent), g: Float(ns.greenComponent), b: Float(ns.blueComponent))
+                engine.commitPresetEdit { $0[keyPath: keyPath] = picked }
+            }
         )
     }
 
@@ -709,6 +934,8 @@ private struct PadKey: View {
 
 private struct BeatReadout: View {
     @ObservedObject var monitor: LiveMonitorModel
+    /// Clicking the beat lights makes the beat playing now beat 1 of the bar.
+    var onSetDownbeat: () -> Void = {}
 
     var body: some View {
         HStack(alignment: .center, spacing: CRTTheme.Space.m) {
@@ -724,6 +951,14 @@ private struct BeatReadout: View {
                         LED(isOn: monitor.beatInBar == beatIdx, size: 7)
                     }
                 }
+                // A generous click target around the small lights.
+                .padding(CRTTheme.Space.xs)
+                .contentShape(Rectangle())
+                .onTapGesture { onSetDownbeat() }
+                .padding(-CRTTheme.Space.xs)
+                .help("Click on the \"one\" of the music to make it beat 1. CRT keeps your choice for 8 s, then goes on detecting beat 1 by itself.")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("set beat 1")
                 ClockSyncStatus(source: monitor.clockSource, peers: monitor.clockPeers, syncState: monitor.clockSyncState)
             }
         }

@@ -36,6 +36,16 @@ public final class PerformanceEngineController: ObservableObject {
     @Published public var activeOverlayPad: Int? = nil
     @Published public var queuedClipPad: Int? = nil
     @Published public var activePunchIns: [PunchInFXKind: Float] = [:]
+    /// The scene pad last recalled or saved (lit in the Group D pad mirror).
+    @Published public var activeScenePad: Int? = nil
+    /// True for a moment after the clean key fired (the key flashes).
+    @Published public private(set) var isCleanFlashing = false
+    private var cleanFlashToken = 0
+    /// The preview is in its own floating window instead of the Control Deck.
+    @Published public private(set) var isPreviewPoppedOut = false
+    private var previewPanel: PreviewPopoutPanel?
+    private var previewPanelCloseObserver: NSObjectProtocol?
+    private static let previewPoppedOutKey = "previewPoppedOut"
 
     /// 30 Hz meters & MIDI monitor, isolated so they don't invalidate the whole Control Deck.
     public let monitor = LiveMonitorModel()
@@ -70,6 +80,10 @@ public final class PerformanceEngineController: ObservableObject {
         var activeClipPad: Int? = nil
         var activeOverlayPad: Int? = nil
         var speedMultiplier: Double = 1.0
+        /// Plays punch-ins by itself when `preset.autopilot.enabled`; stepped every frame.
+        var autopilot = Autopilot()
+        /// A scene recall gliding from the previous look to `preset.shaderParams`.
+        var sceneGlide: SceneGlideState?
     }
 
     private final class RenderScratchBox: @unchecked Sendable {
@@ -77,6 +91,8 @@ public final class PerformanceEngineController: ObservableObject {
     }
 
     private let bridgeLock = OSAllocatedUnfairLock(initialState: RenderBridgeState())
+    /// Whether a CC bound to clean was last above the middle (fires on the upward crossing).
+    private let cleanCCWasHigh = OSAllocatedUnfairLock(initialState: false)
 
     /// Render-rate cap. On displays faster than this (e.g. 120 Hz ProMotion) the engine renders
     /// every Nth vsync instead of every one, keeping even frame pacing while halving GPU/CPU load.
@@ -102,7 +118,7 @@ public final class PerformanceEngineController: ObservableObject {
     public init() {
         let audio = CoreAudioCaptureEngine()
         self.audioEngine = audio
-        self.clockManager = ClockManager(onsetHistory: audio.onsetHistory)
+        self.clockManager = ClockManager(onsetHistory: audio.onsetHistory, beatFeatures: audio.beatFeatures)
         do {
             self.renderEngine = try MetalRenderEngine()
         } catch {
@@ -181,8 +197,30 @@ public final class PerformanceEngineController: ObservableObject {
     }
 
     public func syncPresetToBridge() {
-        let copy = preset
-        bridgeLock.withLock { $0.preset = copy }
+        // Hand the previous preset back out of the lock, so it (and its arrays) is released after
+        // the lock is dropped, not while the render thread may be waiting on it.
+        let incoming = preset
+        let outgoing = bridgeLock.withLock { state -> ShowPreset in
+            let previous = state.preset
+            state.preset = incoming
+            return previous
+        }
+        _ = outgoing
+        if incoming.typeFlashWords != appliedTypeFlashWords {
+            appliedTypeFlashWords = incoming.typeFlashWords
+            renderEngine.setTypeFlashWords(incoming.typeFlashWords, font: FontFace.dotoCTFont(weight: 900))
+        }
+        // The pop-out preview shows an orange border while autopilot is on.
+        previewPanel?.showsAutopilotBorder = incoming.autopilot.enabled
+    }
+
+    /// Words currently in the renderer's TYPE FLASH atlas (rebuilt only when they change).
+    private var appliedTypeFlashWords: [String]?
+
+    /// Sets the TYPE FLASH words from comma-separated text, e.g. "louder, again, crt".
+    public func setTypeFlashWords(fromText text: String) {
+        let words = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        commitPresetEdit { $0.typeFlashWords = words }
     }
 
     /// Applies an in-progress edit (e.g. a slider mid-drag) straight to the render thread's
@@ -245,6 +283,123 @@ public final class PerformanceEngineController: ObservableObject {
         let pixelH = Int(frame.height * targetScreen.backingScaleFactor)
         renderEngine.setRenderResolution(width: min(pixelW, 1920), height: min(pixelH, 1080))
         startDisplayLink(displayID: displayID)
+    }
+
+    // MARK: - Autopilot
+
+    public func toggleAutopilot() {
+        setAutopilotEnabled(!preset.autopilot.enabled)
+    }
+
+    public func setAutopilotEnabled(_ on: Bool) {
+        commitPresetEdit { $0.autopilot.enabled = on }
+    }
+
+    public func setAutopilotAmount(_ amount: AutopilotAmount) {
+        commitPresetEdit { $0.autopilot.amount = amount }
+    }
+
+    /// Whether autopilot may fire `fx` (Settings).
+    public func setAutopilot(_ fx: PunchInFXKind, allowed: Bool) {
+        commitPresetEdit { preset in
+            if allowed { preset.autopilot.excluded.remove(fx) } else { preset.autopilot.excluded.insert(fx) }
+        }
+    }
+
+    /// Empties a scene pad; it shows "click to save" again.
+    public func clearScene(_ padIndex: Int) {
+        commitPresetEdit { $0.scenes.removeAll { $0.padIndex == padIndex } }
+        if activeScenePad == padIndex { activeScenePad = nil }
+    }
+
+    public func setSceneGlide(_ glide: SceneGlide) {
+        commitPresetEdit { $0.sceneGlide = glide }
+    }
+
+    // MARK: - Clean
+
+    /// The clean key: drops every punch-in (held or autopilot), turns the overlay off, resets
+    /// the look to calm defaults (`MasterShaderParams.cleaned()`) and pauses autopilot for four
+    /// bars. The clip keeps playing and the beat clock keeps running, so it isn't a blackout.
+    public func cleanOutput() {
+        bridgeLock.withLock { state in
+            state.activePunchIns.removeAll()
+            state.heldPadFX.removeAll()
+            state.autopilot.noteManualHit()
+            state.sceneGlide = nil
+        }
+        activePunchIns = [:]
+        if let overlay = activeOverlayPad { toggleOverlayPad(overlay) }
+        commitPresetEdit { $0.shaderParams = $0.shaderParams.cleaned() }
+        // The look no longer matches the last recalled scene.
+        activeScenePad = nil
+
+        isCleanFlashing = true
+        cleanFlashToken += 1
+        let token = cleanFlashToken
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            if self?.cleanFlashToken == token { self?.isCleanFlashing = false }
+        }
+    }
+
+    // MARK: - Preview pop-out
+
+    public func togglePreviewPopout() {
+        if isPreviewPoppedOut { dockPreview() } else { popOutPreview() }
+    }
+
+    /// Moves the preview into a floating window that stays on top of fullscreen apps.
+    public func popOutPreview() {
+        if let panel = previewPanel {
+            panel.orderFrontRegardless()
+            return
+        }
+        let panel = PreviewPopoutPanel(device: renderEngine.device)
+        panel.showsAutopilotBorder = preset.autopilot.enabled
+        previewPanel = panel
+        renderEngine.attachPreviewLayer(panel.surface.metalLayer)
+        previewPanelCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: panel, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.previewPanelDidClose() }
+        }
+        // Show without activating CRT, so a fullscreen DJ app keeps focus.
+        panel.orderFrontRegardless()
+        panel.surface.updateDrawableSize()
+        isPreviewPoppedOut = true
+        UserDefaults.standard.set(true, forKey: Self.previewPoppedOutKey)
+    }
+
+    /// Closes the floating preview; the Control Deck shows the preview again.
+    public func dockPreview() {
+        previewPanel?.close() // → previewPanelDidClose
+    }
+
+    /// Reopens the floating preview if it was open when CRT last quit.
+    public func restorePreviewPopout() {
+        if UserDefaults.standard.bool(forKey: Self.previewPoppedOutKey) { popOutPreview() }
+    }
+
+    private func previewPanelDidClose() {
+        guard let panel = previewPanel else { return }
+        renderEngine.detachPreviewLayer(panel.surface.metalLayer)
+        if let observer = previewPanelCloseObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        previewPanelCloseObserver = nil
+        previewPanel = nil
+        // The deck view re-attaches its own layer when SwiftUI puts it back.
+        isPreviewPoppedOut = false
+        // Remember a deliberate close, but not the close that happens when CRT quits.
+        if !isTerminating { UserDefaults.standard.set(false, forKey: Self.previewPoppedOutKey) }
+    }
+
+    private var isTerminating = false
+
+    /// Called when the app quits, so the pop-out reopens next launch if it was open.
+    public func prepareForTermination() {
+        isTerminating = true
     }
 
     public func closeHDMIOutput() {
@@ -328,7 +483,7 @@ public final class PerformanceEngineController: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         let preserveAlpha = (group == .b)
-        importStatusMessage = "Optimizing \(url.lastPathComponent) via Apple M4 ProRes engine..."
+        importStatusMessage = "Converting \(url.lastPathComponent) to ProRes…"
 
         Task {
             do {
@@ -388,6 +543,7 @@ public final class PerformanceEngineController: ObservableObject {
         bridgeLock.withLock { state in
             if active {
                 state.activePunchIns[fx] = max(0.15, velocity)
+                state.autopilot.noteManualHit()
             } else {
                 state.activePunchIns.removeValue(forKey: fx)
             }
@@ -409,25 +565,60 @@ public final class PerformanceEngineController: ObservableObject {
         commitPresetEdit { $0.punchInPads = PunchInFXKind.defaultPadLayout }
     }
 
+    /// Recalls a scene: its clip, overlay, look and audio modulation. The master dimmer,
+    /// crossfader, macros and auto switch stay as they are (`sceneLook(keepingGlobalsFrom:)`),
+    /// and the look glides over a beat or a bar (`preset.sceneGlide`) unless set to cut.
     public func recallScene(_ padIndex: Int) {
         guard let scene = preset.scenes.first(where: { $0.padIndex == padIndex }) else { return }
-        preset.shaderParams = scene.shaderParams
+        let current = preset.shaderParams
+        preset.shaderParams = scene.shaderParams.sceneLook(keepingGlobalsFrom: current)
+        if let routes = scene.modulationRoutes { preset.modulationRoutes = routes }
+        let glideBeats = preset.sceneGlide.beats
+        let startBeat = clockManager.beatBuffer.read().beatPosition
+        bridgeLock.withLock { state in
+            // Glide from what's on screen now, even if an earlier glide is still running.
+            let from = state.sceneGlide.map {
+                $0.from.gliding(to: state.preset.shaderParams, t: $0.progress(at: startBeat))
+            } ?? state.preset.shaderParams
+            state.sceneGlide = glideBeats > 0
+                ? SceneGlideState(from: from, startBeat: startBeat, lengthBeats: glideBeats)
+                : nil
+        }
         syncPresetToBridge()
+        activeScenePad = padIndex
         if let clip = scene.clipPadIndex { triggerClipPad(clip) }
-        if let ov = scene.overlayPadIndex { toggleOverlayPad(ov) }
+        // Set the scene's overlay state rather than toggling it: recalling a scene whose overlay
+        // is already showing keeps it, and a scene without one turns the current one off.
+        if let ov = scene.overlayPadIndex {
+            if activeOverlayPad != ov { toggleOverlayPad(ov) }
+        } else if let current = activeOverlayPad {
+            toggleOverlayPad(current)
+        }
+    }
+
+    /// Cycles the morph transition through the UI copy of the preset, so the morph menu
+    /// updates and a later settings change doesn't revert it.
+    public func cycleMorphMode() {
+        commitPresetEdit { preset in
+            let all = MorphTransitionMode.allCases
+            let index = all.firstIndex(of: preset.shaderParams.morphMode) ?? 0
+            preset.shaderParams.morphMode = all[(index + 1) % all.count]
+        }
     }
 
     public func captureCurrentScene(toPad padIndex: Int) {
         let snap = SceneSnapshot(
             padIndex: padIndex,
-            name: "Scene \(padIndex + 1)",
+            name: "scene \(ShowPreset.keyCap(forPad: padIndex))",
             clipPadIndex: activeClipPad,
             overlayPadIndex: activeOverlayPad,
-            shaderParams: preset.shaderParams
+            shaderParams: preset.shaderParams,
+            modulationRoutes: preset.modulationRoutes
         )
         preset.scenes.removeAll { $0.padIndex == padIndex }
         preset.scenes.append(snap)
         syncPresetToBridge()
+        activeScenePad = padIndex
     }
 
     // MARK: - MIDI Learn & Presets
@@ -450,6 +641,62 @@ public final class PerformanceEngineController: ObservableObject {
         midiLearnTargetLabel = nil
     }
 
+    /// Development aid for the `--test-kit` launch flag: replaces the preset with one where every
+    /// pad is filled. 12 labelled clips (A), 12 alpha overlays (B), the default punch-in layout
+    /// (C) and a scene on every Group D scene pad, each scene a different clip,
+    /// overlay and look (source layer, glitch generator, morph, CRT). MIDI mappings and the
+    /// master look are kept.
+    public func loadTestKit() {
+        importStatusMessage = "Generating test kit…"
+        Task {
+            do {
+                let kit = try await TestKitGenerator.make()
+                let caps = TestKitGenerator.keyCaps
+                let generators = ProceduralGeneratorKind.allCases
+                let sources = SourceGeneratorKind.allCases.filter { $0 != .none }
+                // Blend/opacity pairs that keep the clip underneath visible.
+                let sourceBlends: [(OverlayBlendMode, Float)] = [(.screen, 1), (.difference, 1), (.normal, 0.6), (.add, 0.7)]
+                let morphs = MorphTransitionMode.allCases
+                let scenePads = (0..<12).filter { ShowPreset.groupDActionPads[$0] == nil }
+                let scenes: [SceneSnapshot] = scenePads.enumerated().map { k, i in
+                    var look = preset.shaderParams
+                    look.proceduralKind = generators[i % generators.count]
+                    look.sourceKind = sources[k % sources.count]     // every source across the scene pads
+                    (look.sourceBlendMode, look.sourceOpacity) = sourceBlends[k % sourceBlends.count]
+                    look.morphMode = morphs[i % morphs.count]
+                    look.crtIntensity = [0.2, 0.55, 0.9, 0.4][i % 4]
+                    look.feedbackDecay = [0.1, 0.5, 0.8, 0.3][(i / 2) % 4]
+                    look.overlayOpacity = i.isMultiple(of: 2) ? 0.85 : 0
+                    return SceneSnapshot(
+                        padIndex: i,
+                        name: "test \(caps[i])",
+                        clipPadIndex: (i * 5) % 12,                       // spread over the clip pads
+                        overlayPadIndex: i.isMultiple(of: 2) ? (i * 7 + 3) % 12 : nil,
+                        shaderParams: look
+                    )
+                }
+                var kitPreset = ShowPreset(
+                    name: "Test Kit",
+                    clipSlots: kit.clips,
+                    overlaySlots: kit.overlays,
+                    scenes: scenes,
+                    shaderParams: preset.shaderParams,
+                    modulationRoutes: preset.modulationRoutes,
+                    midiMappings: preset.midiMappings,
+                    punchInPads: PunchInFXKind.defaultPadLayout
+                )
+                kitPreset.typeFlashWords = preset.typeFlashWords
+                preset = kitPreset
+                activeScenePad = nil
+                frameZeroCache.prewarm(slots: kit.clips + kit.overlays)
+                syncPresetToBridge()
+                importStatusMessage = "Test kit loaded: 12 clips, 12 overlays, 12 punch-ins, \(scenes.count) scenes"
+            } catch {
+                importStatusMessage = "Test kit failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
     public func savePresetPanel() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(preset.name).\(ShowPreset.fileExtension)"
@@ -470,6 +717,7 @@ public final class PerformanceEngineController: ObservableObject {
         do {
             let loaded = try ShowPreset.load(from: url)
             self.preset = loaded
+            activeScenePad = nil
             frameZeroCache.prewarm(slots: loaded.clipSlots + loaded.overlaySlots)
             syncPresetToBridge()
             importStatusMessage = "Loaded set: \(loaded.name)"
@@ -540,30 +788,38 @@ public final class PerformanceEngineController: ObservableObject {
         let audioTex = audioEngine.textureBuffer.read()
 
         // 4. Advance smooth Deck A <-> Deck B morph crossfade & evaluate final GPU params
-        let (finalParams, stutterDiv, speedMult) = bridgeLock.withLock { state -> (MasterShaderParams, Double?, Double) in
+        // Under the lock: only advance the crossfade and copy the inputs (a small struct plus
+        // copy-on-write arrays/dictionaries). The evaluation runs after the lock is released, so
+        // main-thread edits never wait on it.
+        let (baseParams, routes, punchIns, speedMult) = bridgeLock.withLock { state in
+            // Autopilot decides on the beat grid; its hit joins the manual punch-ins (a manual
+            // hit of the same effect wins).
+            state.autopilot.step(beat: beat, audio: audio, settings: state.preset.autopilot,
+                                 pool: state.preset.punchInPads)
+            var punchIns = state.activePunchIns
+            if let auto = state.autopilot.active, punchIns[auto.fx] == nil {
+                punchIns[auto.fx] = auto.strength
+            }
             let step: Float = 0.08 // ~12 frames smooth transition at 60 Hz
             if abs(state.crossfadeTarget - state.crossfadeCurrent) > 0.002 {
                 state.crossfadeCurrent += (state.crossfadeTarget - state.crossfadeCurrent) * step
             } else {
                 state.crossfadeCurrent = state.crossfadeTarget
             }
-
-            var baseParams = state.preset.shaderParams
-            baseParams.crossfader = state.crossfadeCurrent
-
-            let evaluated = baseParams.evaluated(
-                audio: audio,
-                beat: beat,
-                routes: state.preset.modulationRoutes,
-                activePunchIns: state.activePunchIns
-            )
-
-            // Pressure picks the slice length; with both stutter pads held, the shorter slice wins.
-            let stutter = state.activePunchIns
-                .compactMap { fx, pressure in fx.stutterDivision(pressure: pressure) }
-                .min()
-            return (evaluated, stutter, state.speedMultiplier)
+            var params = state.preset.shaderParams
+            if let glide = state.sceneGlide {
+                let t = glide.progress(at: beat.beatPosition)
+                if t >= 1 { state.sceneGlide = nil } else { params = glide.from.gliding(to: params, t: t) }
+            }
+            params.crossfader = state.crossfadeCurrent
+            return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier)
         }
+
+        let finalParams = baseParams.evaluated(audio: audio, beat: beat, routes: routes, activePunchIns: punchIns)
+        // Pressure picks the slice length; with both stutter pads held, the shorter slice wins.
+        let stutterDiv = punchIns
+            .compactMap { fx, pressure in fx.stutterDivision(pressure: pressure) }
+            .min()
 
         // 5. Sync active ProRes decks to live BPM & sample latest zero-copy IOSurface frames
         deckA.syncToClock(beat: beat, speedMultiplier: speedMult, stutterDivision: stutterDiv)
@@ -614,7 +870,7 @@ public final class PerformanceEngineController: ObservableObject {
             for map in mappings where map.kind == .noteOn && map.number == event.number {
                 if let ch = map.channel, ch != event.channel { continue }
                 if case .punchInFX(let fx) = map.action {
-                    bridgeLock.withLock { $0.activePunchIns.removeValue(forKey: fx) }
+                    _ = bridgeLock.withLock { $0.activePunchIns.removeValue(forKey: fx) }
                 }
                 if case .punchInPad(let pad) = map.action {
                     bridgeLock.withLock { state in
@@ -672,12 +928,16 @@ public final class PerformanceEngineController: ObservableObject {
                     self?.toggleOverlayPad(pad)
                 }
             case .punchInFX(let fx):
-                bridgeLock.withLock { $0.activePunchIns[fx] = max(0.2, event.value) }
+                bridgeLock.withLock {
+                    $0.activePunchIns[fx] = max(0.2, event.value)
+                    $0.autopilot.noteManualHit()
+                }
             case .punchInPad(let pad):
                 bridgeLock.withLock { state in
                     let fx = state.preset.punchInFX(forPad: pad)
                     state.activePunchIns[fx] = max(0.2, event.value)
                     state.heldPadFX[pad] = fx
+                    state.autopilot.noteManualHit()
                 }
             case .recallScene(let scenePad):
                 Task { @MainActor [weak self] in
@@ -706,14 +966,37 @@ public final class PerformanceEngineController: ObservableObject {
                 clockManager.nudgePhase(beats: 0.04)
             case .nudgePhaseBackward:
                 clockManager.nudgePhase(beats: -0.04)
+            // These change the preset, so they go through the UI copy (a MIDI-learned mapping).
             case .cycleMorphMode:
-                bridgeLock.withLock { state in
-                    let all = MorphTransitionMode.allCases
-                    let next = (Int(state.preset.shaderParams.morphMode.rawValue) + 1) % all.count
-                    state.preset.shaderParams.morphMode = all[next]
-                }
+                Task { @MainActor [weak self] in self?.cycleMorphMode() }
             case .toggleAutoReactivity:
-                bridgeLock.withLock { $0.preset.shaderParams.autoEnergyReactivity.toggle() }
+                Task { @MainActor [weak self] in
+                    self?.commitPresetEdit { $0.shaderParams.autoEnergyReactivity.toggle() }
+                }
+            case .cleanOutput:
+                // A knob or fader fires once each time it crosses the middle upwards.
+                if event.kind == .controlChange {
+                    let high = event.value >= 0.5
+                    let crossedUp = cleanCCWasHigh.withLock { wasHigh in
+                        defer { wasHigh = high }
+                        return high && !wasHigh
+                    }
+                    guard crossedUp else { break }
+                }
+                Task { @MainActor [weak self] in self?.cleanOutput() }
+            // A pad toggles autopilot; a knob or fader sets it (on from the middle up).
+            case .toggleAutopilot:
+                let kind = event.kind
+                let value = event.value
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if kind == .controlChange {
+                        let on = value >= 0.5
+                        if on != self.preset.autopilot.enabled { self.setAutopilotEnabled(on) }
+                    } else {
+                        self.toggleAutopilot()
+                    }
+                }
             }
         }
     }
@@ -731,7 +1014,11 @@ public final class PerformanceEngineController: ObservableObject {
         let queued = clockManager.queuedClipPadIndex
         if queuedClipPad != queued { queuedClipPad = queued }
 
-        let live = bridgeLock.withLock { ($0.activeClipPad, $0.activeOverlayPad, $0.activePunchIns) }
+        let live = bridgeLock.withLock { state -> (Int?, Int?, [PunchInFXKind: Float]) in
+            var punchIns = state.activePunchIns
+            if let auto = state.autopilot.active, punchIns[auto.fx] == nil { punchIns[auto.fx] = auto.strength }
+            return (state.activeClipPad, state.activeOverlayPad, punchIns)
+        }
         if activeClipPad != live.0 { activeClipPad = live.0 }
         if activeOverlayPad != live.1 { activeOverlayPad = live.1 }
         if activePunchIns != live.2 { activePunchIns = live.2 }
