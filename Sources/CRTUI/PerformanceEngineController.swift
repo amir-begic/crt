@@ -46,6 +46,7 @@ public final class PerformanceEngineController: ObservableObject {
     private var previewPanel: PreviewPopoutPanel?
     private var previewPanelCloseObserver: NSObjectProtocol?
     private static let previewPoppedOutKey = "previewPoppedOut"
+    static let outputResolutionKey = "outputResolution"
 
     /// 30 Hz meters & MIDI monitor, isolated so they don't invalidate the whole Control Deck.
     public let monitor = LiveMonitorModel()
@@ -58,6 +59,11 @@ public final class PerformanceEngineController: ObservableObject {
 
     @Published public var availableScreens: [NSScreen] = NSScreen.screens
     @Published public var selectedOutputScreenIndex: Int? = nil
+    /// Render resolution for the output (and preview). Saved on this Mac, not in presets: it
+    /// depends on the display and the GPU. Never higher than the output display itself.
+    @Published public private(set) var outputResolution: OutputResolution =
+        UserDefaults.standard.string(forKey: PerformanceEngineController.outputResolutionKey)
+            .flatMap(OutputResolution.init(rawValue:)) ?? .p1080
     /// The physical display the output was opened on. Kept while it's unplugged, so the output
     /// comes back on that same display when it's replugged.
     @Published public private(set) var selectedOutputDisplayID: CGDirectDisplayID? = nil
@@ -284,10 +290,28 @@ public final class PerformanceEngineController: ObservableObject {
 
         // Lock CVDisplayLink directly to the external HDMI display refresh rate
         let displayID = Self.displayID(for: targetScreen) ?? CGMainDisplayID()
-        let pixelW = Int(frame.width * targetScreen.backingScaleFactor)
-        let pixelH = Int(frame.height * targetScreen.backingScaleFactor)
-        renderEngine.setRenderResolution(width: min(pixelW, 1920), height: min(pixelH, 1080))
+        applyOutputResolution()
         startDisplayLink(displayID: displayID)
+    }
+
+    public func setOutputResolution(_ resolution: OutputResolution) {
+        outputResolution = resolution
+        UserDefaults.standard.set(resolution.rawValue, forKey: Self.outputResolutionKey)
+        applyOutputResolution()
+    }
+
+    /// Renders at the chosen resolution, in the output display's shape, never above its pixels.
+    private func applyOutputResolution() {
+        let size: (width: Int, height: Int)
+        if let window = hdmiWindow, let screen = window.screen {
+            size = outputResolution.renderSize(
+                displayWidth: Int(window.frame.width * screen.backingScaleFactor),
+                displayHeight: Int(window.frame.height * screen.backingScaleFactor)
+            )
+        } else {
+            size = (outputResolution.width, outputResolution.height)
+        }
+        renderEngine.setRenderResolution(width: size.width, height: size.height)
     }
 
     // MARK: - Autopilot

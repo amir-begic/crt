@@ -377,11 +377,23 @@ public final class MetalRenderEngine: @unchecked Sendable {
         layerLock.withLockUnchecked { $0.preview }
     }
 
+    /// Asks for a new render size. Called from the main thread; the render thread swaps its
+    /// textures at the start of its next frame, so a frame in flight never loses them.
     public func setRenderResolution(width: Int, height: Int) {
         let clampedW = min(max(width, 640), 3840)
         let clampedH = min(max(height, 360), 2160)
-        guard clampedW != renderWidth || clampedH != renderHeight else { return }
-        allocateRenderTargets(width: clampedW, height: clampedH)
+        pendingRenderSize.withLock { $0 = (clampedW, clampedH) }
+    }
+
+    private let pendingRenderSize = OSAllocatedUnfairLock<(width: Int, height: Int)?>(initialState: nil)
+
+    private func applyPendingRenderSize() {
+        guard let size = pendingRenderSize.withLock({ p -> (width: Int, height: Int)? in
+            defer { p = nil }
+            return p
+        }) else { return }
+        guard size.width != renderWidth || size.height != renderHeight else { return }
+        allocateRenderTargets(width: size.width, height: size.height)
     }
 
     /// Executes one full frame of the 16-bit HDR render graph inside a single `MTLCommandBuffer`.
@@ -395,6 +407,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
         deckBBuffer: CVPixelBuffer?,
         overlayBuffer: CVPixelBuffer?
     ) {
+        applyPendingRenderSize()
         // Count frames over ~0.5 s windows: a stable, true frame rate rather than an average
         // of per-frame intervals, which jitter with every scheduling hiccup.
         let frameStart = ProcessInfo.processInfo.systemUptime
