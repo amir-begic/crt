@@ -56,6 +56,11 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
     private var bass1s: Float = 0
     private var bass30s: Float = 0.05
     private static let breakdownBassRatio: Float = 0.6
+    /// Buildup: the 1 s bass below this share of the 30 s bass, while snares and hats are busy.
+    private static let buildupBassRatio: Float = 0.75
+    private static let buildupHighLevel: Float = 0.2
+    /// Snare + hi-hat activity averaged over ~1 s.
+    private var high1s: Float = 0
     private var secondsSinceQuiet: Double = .infinity
     private var secondsSinceDrop: Double = .infinity
     private static let dropArmSeconds: Double = 1.0
@@ -75,7 +80,10 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
     /// loud hops flip the section before the smoothed bass registers the surge (~20 ms later).
     private static let dropGraceSeconds: Double = 0.4
     private var silentFrameCount: Int = 0
+    /// This hop's section guess (flickers; used by the drop detector).
     private var currentSection: MusicalSection = .breakdown
+    /// The section shown and used by autopilot: the guess with hysteresis and drop hold.
+    private var sectionTracker = SectionTracker()
 
     /// Receives one onset-strength value per hop for tempo detection, if set.
     public var onsetHistory: OnsetHistory?
@@ -337,9 +345,13 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
         if dropCooldownFrames > 0 { dropCooldownFrames -= 1 }
         dropImpulse *= 0.94
 
-        // Detect rising buildup tension (high/mid active while sub-bass is pulled back)
-        let isBassPulledBack = shortBass < (longBass * 0.72)
-        if isBassPulledBack && highActivity > 0.25 && !isSilent {
+        // Detect rising buildup tension (high/mid active while the bass is pulled back). Both
+        // over ~1 s: a sparse bassline or the gaps between bass notes dip the short-term bass
+        // all the time, which used to read as a buildup every phrase.
+        let hopSecondsF = Float(Double(Self.hopSize) / sampleRate)
+        high1s += (highActivity - high1s) * hopSecondsF
+        let isBassPulledBack = bass1s < bass30s * Self.buildupBassRatio
+        if isBassPulledBack && high1s > Self.buildupHighLevel && !isSilent {
             tension = min(1.0, tension + 0.018)
         } else {
             tension = max(0.0, tension - 0.012)
@@ -359,7 +371,8 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
             && (secondsSinceDrop >= Self.dropRefractorySeconds
                 || (lastDropWasHit && secondsSinceDrop >= Self.hitRefractorySeconds))
         secondsSinceDrop += hopSeconds
-        if bassSurge && dropCooldownFrames == 0 && armed && nearQuiet {
+        let dropHit = bassSurge && dropCooldownFrames == 0 && armed && nearQuiet
+        if dropHit {
             dropImpulse = 1.0
             dropCooldownFrames = 320 // ~1.7s refractory guard
             quietSeconds = 0
@@ -376,6 +389,8 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
         } else {
             currentSection = .groove
         }
+
+        sectionTracker.update(guess: currentSection, dropHit: dropHit, dt: hopSeconds)
 
         dropDebug = DropDebug(quietSeconds: quietSeconds, bass1s: bass1s, bass30s: bass30s, armed: armed,
                               bassEnergy: bassEnergy, shortBass: shortBass, longBass: longBass, kickEnv: kickFluxEnv)
@@ -406,7 +421,7 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
             energy: energyRatio,
             buildupTension: tension,
             dropImpulse: dropImpulse,
-            section: currentSection,
+            section: sectionTracker.section,
             isSilent: isSilent,
             sampleRate: sampleRate,
             timestamp: timestamp

@@ -255,6 +255,9 @@ func printSections(samples: [Float], fileRate: Double) {
     var shown: MusicalSection?
     var candidate: MusicalSection?
     var candidateSince = 0.0
+    var changes = 0
+    var lastRaw: MusicalSection?
+    var timeIn: [MusicalSection: Double] = [:]
     samples.withUnsafeBufferPointer { buf in
         while pos < buf.count {
             let n = min(blockSize, buf.count - pos)
@@ -269,6 +272,9 @@ func printSections(samples: [Float], fileRate: Double) {
                 print(String(format: "  %6.1fs  DROP", t))
             }
             lastDropImpulse = snap.dropImpulse
+            if let prev = lastRaw, prev != snap.section { changes += 1 }
+            lastRaw = snap.section
+            timeIn[snap.section, default: 0] += Double(n) / fileRate
             if let range = traceRange, range.contains(t), Int(t * 20) != Int((t - Double(n) / fileRate) * 20) {
                 let d = dsp.dropDebug
                 print(String(format: "    t=%6.2f %-9@ bass %.2f short %.2f long %.2f kick %.2f | quiet %.1fs b1 %.2f b30 %.2f %@ drop %.2f",
@@ -284,7 +290,11 @@ func printSections(samples: [Float], fileRate: Double) {
             }
         }
     }
-    print("  drops: \(drops.count)")
+    let minutes = Double(samples.count) / fileRate / 60
+    print(String(format: "  drops: %d   section changes: %d (%.1f/min)", drops.count, changes, Double(changes) / minutes))
+    print("  time in section: " + MusicalSection.allCases.map {
+        String(format: "%@ %.0f%%", "\($0)" as NSString, 100 * (timeIn[$0] ?? 0) / (Double(samples.count) / fileRate))
+    }.joined(separator: ", "))
 }
 
 func simulateFile(samples: [Float], fileRate: Double) -> AudioBeatClockSource {
