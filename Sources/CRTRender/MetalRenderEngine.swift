@@ -92,6 +92,8 @@ public struct MetalFrameUniforms {
     public var sourceColorBG: Float = 0
     public var sourceColorBB: Float = 0
     public var typeFlashUnderText: Float = 0
+    public var segmentAmount: Float = 0
+    public var segmentCellScale: Float = 2
 
     public init() {}
 }
@@ -518,6 +520,8 @@ public final class MetalRenderEngine: @unchecked Sendable {
         uniforms.typeFlashAmount = params.typeFlashAmount
         uniforms.typeFlashSize = params.typeFlashSize
         uniforms.typeFlashUnderText = params.typeFlashUnderText
+        uniforms.segmentAmount = params.segmentAmount
+        uniforms.segmentCellScale = params.segmentCellScale
 
         // This frame goes into the next history slice (written below, before the scene punch-ins).
         historyNewest = (historyNewest + 1) % Self.historyCapacity

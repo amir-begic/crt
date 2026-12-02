@@ -24,11 +24,11 @@ public struct PunchInPressOrder: Sendable {
     /// When `fx` started, if active (higher = later).
     public func startOrder(of fx: PunchInFXKind) -> UInt64? { started[fx] }
 
-    /// TYPE FLASH goes under GLYPH/CODE (into the picture, so the words become glyphs too) when it
+    /// TYPE FLASH goes under GLYPH/CODE/SEGMENT (into the picture, so the words become glyphs too) when it
     /// was pressed before every active one of them. Pressed after, or together, it stays on top.
     public func typeFlashUnderText(active: [PunchInFXKind: Float]) -> Bool {
         guard active[.typeFlash] != nil, let type = started[.typeFlash] else { return false }
-        let textEffects = [PunchInFXKind.glyph, .code].filter { active[$0] != nil }.compactMap { started[$0] }
+        let textEffects = [PunchInFXKind.glyph, .code, .segment].filter { active[$0] != nil }.compactMap { started[$0] }
         guard let firstText = textEffects.min() else { return false }
         return type < firstText
     }

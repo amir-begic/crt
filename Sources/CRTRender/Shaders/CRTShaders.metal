@@ -84,7 +84,9 @@ struct FrameUniforms {
     float sourceColorBR;    // plasma palette accent B (sRGB)
     float sourceColorBG;
     float sourceColorBB;
-    float typeFlashUnderText; // 1 = TYPE FLASH drawn into the scene, under GLYPH/CODE
+    float typeFlashUnderText; // 1 = TYPE FLASH drawn into the scene, under GLYPH/CODE/SEGMENT
+    float segmentAmount;      // SEGMENT punch-in: 0 = off, 1 = full segment display
+    float segmentCellScale;   // SEGMENT cell size at 1080p (1 = 12x20 px)
 };
 
 struct VertexOut {
@@ -961,6 +963,108 @@ static inline float3 asciiCode(
     return mix(float3(1.0), hue, 0.75) * brightness;
 }
 
+
+// MARK: - SEGMENT punch-in: 14-segment display
+
+// Distance (in character units) to a display segment from a to b with half-thickness t: a bar
+// with pointed ends, like the segments of a K.O. II-style alphanumeric LCD.
+static inline float segmentDistance(float2 p, float2 a, float2 b, float t) {
+    float2 dir = b - a;
+    float len = length(dir);
+    dir /= max(len, 1e-4);
+    float2 q = p - (a + b) * 0.5;
+    float along = abs(dot(q, dir));
+    float across = abs(dot(q, float2(-dir.y, dir.x)));
+    return across + max(along - len * 0.5 + t, 0.0) - t;
+}
+
+// The image as a wall of 14-segment display characters: white segments on a black panel, unlit
+// segments still faintly visible. Each segment lights from the picture's brightness under it,
+// nudged towards edges (brighter than the cell around it), filling like a real display: middle
+// bars first, then top and bottom, the sides, the centre verticals and the diagonals last.
+// Decimal points blink on kicks.
+static inline float3 segmentDisplay(
+    float2 fragPx, constant FrameUniforms& u, texture2d<float> sceneTex, sampler s
+) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    float scale = max(1.0, round(max(u.segmentCellScale, 1.0) * res.y / 1080.0));
+    float2 cellPx = float2(12.0, 20.0) * scale;
+    float2 cell = floor(fragPx / cellPx);
+    float2 cellOrigin = cell * cellPx;
+
+    // Character space: x 0...1, y 0...2 (y down), sitting a little left of centre for the dot.
+    float unit = min(cellPx.x * 0.60, cellPx.y * 0.41);
+    float2 charOrigin = cellOrigin + float2(cellPx.x * 0.12, (cellPx.y - unit * 2.0) * 0.5);
+    float2 p = (fragPx - charOrigin) / unit;
+
+    // a, b, c, d, e, f, g1, g2, h, i, j, k, l, m (top, right top, right bottom, bottom, left
+    // bottom, left top, middle left, middle right, diagonal top-left, centre top, diagonal
+    // top-right, diagonal bottom-left, centre bottom, diagonal bottom-right).
+    const float g = 0.10;   // gap between segments
+    float2 A[14] = {
+        float2(0.0, 0.0), float2(1.0, 0.0), float2(1.0, 1.0), float2(0.0, 2.0), float2(0.0, 1.0),
+        float2(0.0, 0.0), float2(0.0, 1.0), float2(0.5, 1.0), float2(0.0, 0.0), float2(0.5, 0.0),
+        float2(1.0, 0.0), float2(0.5, 1.0), float2(0.5, 1.0), float2(0.5, 1.0)
+    };
+    float2 B[14] = {
+        float2(1.0, 0.0), float2(1.0, 1.0), float2(1.0, 2.0), float2(1.0, 2.0), float2(0.0, 2.0),
+        float2(0.0, 1.0), float2(0.5, 1.0), float2(1.0, 1.0), float2(0.5, 1.0), float2(0.5, 1.0),
+        float2(0.5, 1.0), float2(0.0, 2.0), float2(0.5, 2.0), float2(1.0, 2.0)
+    };
+    // Brightness each segment needs before it lights (the display's fill order).
+    const float threshold[14] = {
+        0.30, 0.45, 0.45, 0.30, 0.45, 0.45, 0.15, 0.15, 0.75, 0.60, 0.75, 0.75, 0.60, 0.75
+    };
+
+    float lum[14];
+    float3 rgbSum = float3(0.0);
+    float mean = 0.0;
+    for (int i = 0; i < 14; i++) {
+        float2 mid = charOrigin + (A[i] + B[i]) * 0.5 * unit;
+        float3 rgb = sceneTex.sample(s, mid / res).rgb;
+        lum[i] = pow(saturate(luminance(rgb)), 1.0 / 2.2);
+        rgbSum += rgb;
+        mean += lum[i];
+    }
+    mean /= 14.0;
+
+    // Nearest segment to this pixel, and whether it is lit.
+    float t = 0.075;
+    float best = 1e9;
+    int nearest = -1;
+    for (int i = 0; i < 14; i++) {
+        float2 dir = normalize(B[i] - A[i]);
+        float d = segmentDistance(p, A[i] + dir * g, B[i] - dir * g, t);
+        if (d < best) {
+            best = d;
+            nearest = i;
+        }
+    }
+    float coverage = saturate(0.5 - best * unit);   // anti-aliased edge, in pixels
+
+    // Decimal point, bottom right.
+    float dot = length(p - float2(1.28, 1.93)) - 0.09;
+    float dotCover = saturate(0.5 - dot * unit);
+    float step16 = floor(u.beatPosition * 4.0);
+    bool dotLit = hash12(cell + step16 * 3.1) < u.kickOnset * 0.35 + u.dropImpulse * 0.3;
+
+    float3 panel = float3(0.004, 0.004, 0.005);
+    float3 ghost = float3(0.014, 0.014, 0.016);
+    float3 avg = rgbSum / 14.0;
+    float peak = max(avg.r, max(avg.g, avg.b));
+    float3 hue = peak > 1e-4 ? avg / peak : float3(1.0);
+    float3 ink = mix(float3(1.0), hue, 0.3) * mix(0.55, 1.2, mean);
+
+    float3 col = panel;
+    if (nearest >= 0) {
+        float l = lum[nearest];
+        bool lit = l + (l - mean) * 1.5 > threshold[nearest];
+        col = mix(col, lit ? ink : ghost, coverage);
+    }
+    col = mix(col, dotLit ? ink : ghost, dotCover);
+    return col;
+}
+
 // MARK: - Frame history + scene punch-ins (TILE, SLIT-SCAN), before the master FX stack
 
 // Copies the scene into one slice of the downscaled frame history (for SLIT-SCAN).
@@ -1122,6 +1226,9 @@ fragment float4 master_fx_fragment(
     }
     if (u.codeAmount > 0.001) {
         col = mix(col, asciiCode(in.position.xy, u, sceneTex, linSamp), u.codeAmount);
+    }
+    if (u.segmentAmount > 0.001) {
+        col = mix(col, segmentDisplay(in.position.xy, u, sceneTex, linSamp), u.segmentAmount);
     }
 
     // 7c. TYPE FLASH on top of everything, unless it was pressed before GLYPH/CODE: then the
