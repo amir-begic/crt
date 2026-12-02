@@ -134,6 +134,8 @@ public struct ControlDeckView: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("phase nudge")
 
+            autopilotKey
+
             KeyMenu(
                 legend: "clock",
                 items: ClockSourceKind.allCases,
@@ -299,6 +301,7 @@ public struct ControlDeckView: View {
 
     private var previewMonitor: some View {
         let hdmiActive = engine.selectedOutputScreenIndex != nil
+        let autopilotOn = engine.preset.autopilot.enabled
         return Group {
             if engine.isPreviewPoppedOut {
                 // The preview is in the floating window; offer to bring it back.
@@ -322,7 +325,10 @@ public struct ControlDeckView: View {
             .background(P.display, in: RoundedRectangle(cornerRadius: CRTTheme.Radius.key))
             .overlay(
                 RoundedRectangle(cornerRadius: CRTTheme.Radius.key)
-                    .strokeBorder(hdmiActive ? P.orange : P.rule, lineWidth: hdmiActive ? 1.5 : CRTTheme.Size.hairline)
+                    .strokeBorder(
+                        hdmiActive || autopilotOn ? P.orange : P.rule,
+                        lineWidth: autopilotOn ? 4 : (hdmiActive ? 1.5 : CRTTheme.Size.hairline)
+                    )
             )
             .overlay(alignment: .topLeading) {
                 HStack(spacing: S.xs + S.xxs) {
@@ -330,6 +336,11 @@ public struct ControlDeckView: View {
                     Text(hdmiActive ? "on air" : "preview")
                         .font(T.displaySmall)
                         .foregroundStyle(hdmiActive ? P.displayText : P.displayDim)
+                    if autopilotOn {
+                        Text("· auto")
+                            .font(T.displaySmall)
+                            .foregroundStyle(P.orange)
+                    }
                 }
                 .padding(.horizontal, S.s)
                 .padding(.vertical, S.xs + S.xxs)
@@ -537,8 +548,27 @@ public struct ControlDeckView: View {
             }
 
         case .d:
-            scenePad(keyCap: keyCap, padIndex: padIndex)
+            if ShowPreset.groupDActionPads[padIndex] == .toggleAutopilot {
+                autopilotPad(keyCap: keyCap)
+            } else {
+                scenePad(keyCap: keyCap, padIndex: padIndex)
+            }
         }
+    }
+
+    /// Group D "." on the K.O. II: autopilot on/off, lit while on.
+    private func autopilotPad(keyCap: String) -> some View {
+        let settings = engine.preset.autopilot
+        return PadKey(
+            keyCap: keyCap,
+            title: "autopilot",
+            subtitle: settings.enabled ? "on · \(settings.amount.rawValue)" : "off",
+            thumbnailPath: nil,
+            isEmpty: false,
+            state: settings.enabled ? .lit : .idle
+        )
+        .onTapGesture { engine.toggleAutopilot() }
+        .contextMenu { autopilotMenu }
     }
 
     @ViewBuilder
@@ -562,6 +592,43 @@ public struct ControlDeckView: View {
         .contextMenu {
             Button("save current scene here") { engine.captureCurrentScene(toPad: padIndex) }
             Button("midi learn pad") { engine.armMIDILearn(for: .recallScene(padIndex), mode: .latch, label: "Scene \(keyCap)") }
+        }
+    }
+
+    // MARK: - Autopilot
+
+    /// Plays the punch-ins by itself; lit while on. Right-click: amount and MIDI Learn.
+    private var autopilotKey: some View {
+        let settings = engine.preset.autopilot
+        return Button(settings.enabled ? "auto \(settings.amount.rawValue)" : "autopilot") {
+            engine.toggleAutopilot()
+        }
+        .buttonStyle(KeyButtonStyle(isLit: settings.enabled, minWidth: 92))
+        .fixedSize()
+        .help("Autopilot: fire punch-in FX automatically to the music. Right-click for amount and MIDI Learn. K.O. II: group D \".\"")
+        .contextMenu { autopilotMenu }
+    }
+
+    @ViewBuilder
+    private var autopilotMenu: some View {
+        Menu("amount") {
+            ForEach(AutopilotAmount.allCases, id: \.self) { amount in
+                Button {
+                    engine.setAutopilotAmount(amount)
+                } label: {
+                    if amount == engine.preset.autopilot.amount {
+                        Label(amount.rawValue, systemImage: "checkmark")
+                    } else {
+                        Text(amount.rawValue)
+                    }
+                }
+            }
+        }
+        Button("choose effects… (settings)") {
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        }
+        Button("midi learn autopilot") {
+            engine.armMIDILearn(for: .toggleAutopilot, mode: .toggle, label: "Autopilot")
         }
     }
 

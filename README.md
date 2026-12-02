@@ -161,6 +161,17 @@ Some of the effects in more detail:
 - **Slit-scan:** each row of the picture comes from a slightly earlier moment (the top is live), so motion bends and melts. Pressure sets how far back the bottom reaches, up to about 0.8 s.
 - **Type flash:** words slam in one per beat, in the Doto dot-matrix face with hot-pink and cyan offset copies. Type the words in **Settings (⌘,)** (comma-separated, up to 16; saved with the show preset). Pressure sets the text size.
 
+## Autopilot
+
+When you're busy at the decks, **autopilot** plays the punch-ins for you, in time with the music. Turn it on with the **autopilot** key in the top bar, the **`.`** key in group D on the K.O. II, or bind any note or knob with **right-click → midi learn autopilot**.
+
+- **On the beat:** hits start on a beat and last 1, 2 or 4 beats.
+- **Follows the track:** a big hit for a bar when a drop lands; 1/8 then 1/16 stutters in the last bar of each 4-bar phrase of a buildup; one hit on the bar line every 8 / 4 / 2 bars in a groove (amount low / mid / high, twice as often in a drop); a soft, calm effect every 8 bars in a breakdown (nothing on low). Strength follows the energy of the music.
+- **Uses your pads:** it picks from the effects on the group C pads, never the same one twice in a row. Untick **autopilot may use** for an effect in **Settings (⌘,)** to leave it out. Strobe and Blackout are left out by default.
+- **You stay in charge:** hitting a punch-in yourself pauses autopilot for four bars.
+- **Visible:** while it's on, the key is lit, the preview gets an orange border (also the pop-out preview over fullscreen DJ software) and the pads light up as it plays them.
+- It needs music: with no audio signal it stays quiet. Settings are saved with the show preset.
+
 ## Third-Party Fonts
 
 Both fonts are bundled unmodified in [`Sources/CRTUI/Resources/Fonts`](Sources/CRTUI/Resources/Fonts), each with its licence file, and are registered for the app process only at launch:

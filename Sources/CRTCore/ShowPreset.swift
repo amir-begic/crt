@@ -100,6 +100,8 @@ public enum MIDIControlAction: Codable, Equatable, Hashable, Sendable {
     case nudgePhaseBackward
     case cycleMorphMode
     case toggleAutoReactivity
+    /// Autopilot on/off. A note toggles it; a CC sets it (on at 64 and above).
+    case toggleAutopilot
 }
 
 /// Single persisted MIDI Learn binding.
@@ -173,11 +175,13 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
     public var punchInPads: [PunchInFXKind]
     /// Words for the TYPE FLASH punch-in, shown one per beat. Edited in Settings.
     public var typeFlashWords: [String] = ShowPreset.defaultTypeFlashWords
+    /// Autopilot for punch-ins: on/off, how often, and which effects it may use.
+    public var autopilot = AutopilotSettings()
     /// Pad-to-note layout the default K.O. II mappings were written with. Presets saved before
     /// the field existed used layout 1 (wrong pad order, transport keys on Group D) and are
     /// migrated on load.
     public var midiPadLayout: Int = ShowPreset.currentMIDIPadLayout
-    public static let currentMIDIPadLayout = 2
+    public static let currentMIDIPadLayout = 3
     public static let defaultTypeFlashWords = ["crt", "louder", "again"]
 
     public init(
@@ -247,9 +251,34 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
             list.append(MIDIMapping(kind: .noteOn, number: note(60, pad), mode: .momentary, action: .punchInPad(pad)))
         }
         for i in 0..<12 {
-            list.append(MIDIMapping(kind: .noteOn, number: note(72, i), mode: .latch, action: .recallScene(i)))
+            if let action = groupDActionPads[i] {
+                list.append(MIDIMapping(kind: .noteOn, number: note(72, i), mode: .toggle, action: action))
+            } else {
+                list.append(MIDIMapping(kind: .noteOn, number: note(72, i), mode: .latch, action: .recallScene(i)))
+            }
         }
         return list
+    }
+
+    /// Group D keys that run a control instead of holding a scene: "." (pad 9) = autopilot.
+    /// "0" and ENTER (pads 10, 11) are reserved for further controls and stay scenes until then.
+    public static let groupDActionPads: [Int: MIDIControlAction] = [9: .toggleAutopilot]
+
+    /// Layout 3 puts autopilot on Group D's "." key, which layout 2 had as scene 10. Only a
+    /// mapping that still has its default (scene 10 on note 72) changes.
+    static func migrateLayout2PadMappings(_ mappings: [MIDIMapping]) -> [MIDIMapping] {
+        var migrated = mappings
+        for (pad, action) in groupDActionPads {
+            let note = ko2Note(base: 72, padIndex: pad)
+            guard !migrated.contains(where: { $0.action == action }),
+                  let index = migrated.firstIndex(where: {
+                      $0.kind == .noteOn && $0.number == note && $0.action == .recallScene(pad)
+                  })
+            else { continue }
+            migrated[index].action = action
+            migrated[index].mode = .toggle
+        }
+        return migrated
     }
 
     /// Layout 1 mapped Group D keys 9 . 0 ENTER (notes 80-83) to tap tempo, phase nudge and
@@ -335,11 +364,15 @@ extension ShowPreset {
         midiMappings = read(.midiMappings, midiMappings)
         punchInPads = read(.punchInPads, punchInPads)
         typeFlashWords = read(.typeFlashWords, typeFlashWords)
+        autopilot = read(.autopilot, autopilot)
         midiPadLayout = read(.midiPadLayout, 1)
         if midiPadLayout < 2 {
             midiMappings = Self.migrateLayout1PadMappings(midiMappings)
-            midiPadLayout = Self.currentMIDIPadLayout
         }
+        if midiPadLayout < 3 {
+            midiMappings = Self.migrateLayout2PadMappings(midiMappings)
+        }
+        midiPadLayout = Self.currentMIDIPadLayout
         if punchInPads.count != 12 {
             punchInPads = (0..<12).map { punchInFX(forPad: $0) }
         }

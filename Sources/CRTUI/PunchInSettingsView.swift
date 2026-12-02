@@ -54,7 +54,35 @@ public struct PunchInSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            FaceplatePanel(index: "02", title: "type flash · words", accessory: { EmptyView() }) {
+            FaceplatePanel(index: "02", title: "autopilot", accessory: {
+                Toggle("on", isOn: Binding(
+                    get: { engine.preset.autopilot.enabled },
+                    set: { engine.setAutopilotEnabled($0) }
+                ))
+                .toggleStyle(.switch)
+                .tint(P.orange)
+            }) {
+                Text("plays the punch-ins by itself, on the beat: a big hit when a drop lands, stutters at the end of a buildup, a hit every few bars in a groove, calm effects in breakdowns. hitting a pad yourself pauses it for four bars. k.o. ii: group d \".\" turns it on and off.")
+                    .font(T.legend)
+                    .foregroundStyle(P.inkTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: S.s) {
+                    KeyMenu(
+                        legend: "amount",
+                        items: AutopilotAmount.allCases,
+                        selection: engine.preset.autopilot.amount,
+                        title: { $0.rawValue },
+                        onSelect: { engine.setAutopilotAmount($0) },
+                        minWidth: 140
+                    )
+                    Text("uses the effects on the pads above that have \"autopilot may use\" ticked. strobe and blackout are off by default.")
+                        .font(T.legend)
+                        .foregroundStyle(P.inkTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            FaceplatePanel(index: "03", title: "type flash · words", accessory: { EmptyView() }) {
                 Text("the type flash punch-in shows these one per beat. separate with commas.")
                     .font(T.legend)
                     .foregroundStyle(P.inkTertiary)
@@ -107,6 +135,14 @@ public struct PunchInSettingsView: View {
             Text(fx.pressureBehaviour)
                 .font(T.legend)
                 .foregroundStyle(fx == .code ? P.orange : P.inkTertiary)
+            Toggle("autopilot may use", isOn: Binding(
+                get: { !engine.preset.autopilot.excluded.contains(fx) },
+                set: { engine.setAutopilot(fx, allowed: $0) }
+            ))
+            .toggleStyle(.checkbox)
+            .font(T.legend)
+            .foregroundStyle(P.inkSecondary)
+            .tint(P.orange)
         }
         .padding(S.s)
         .frame(maxWidth: .infinity, alignment: .leading)

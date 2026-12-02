@@ -126,11 +126,13 @@ import Testing
             let clip = try #require(mappings.first { $0.action == .triggerClipPad(pad) })
             #expect(clip.number == measuredGroupC[cap]! - 24, "clip pad \(cap)")
         }
-        // Group D: all 12 keys are scenes, in the same order (measured: 9 = 83, "." = 72).
+        // Group D, same order (measured: 9 = 83, "." = 72): "." is autopilot, the rest scenes.
         for (pad, cap) in keyCaps.enumerated() {
-            let scene = try #require(mappings.first { $0.action == .recallScene(pad) })
-            #expect(scene.number == measuredGroupC[cap]! + 12, "scene pad \(cap)")
+            let action: MIDIControlAction = pad == 9 ? .toggleAutopilot : .recallScene(pad)
+            let map = try #require(mappings.first { $0.action == action })
+            #expect(map.number == measuredGroupC[cap]! + 12, "group D pad \(cap)")
         }
+        #expect(!mappings.contains { $0.action == .recallScene(9) })
         // Every note in each group is used at most once.
         let notes = mappings.filter { $0.kind == .noteOn }.map(\.number)
         #expect(Set(notes).count == notes.count)
@@ -145,15 +147,31 @@ import Testing
         var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as! [String: Any]
         json.removeValue(forKey: "midiPadLayout")
         let loaded = try JSONDecoder().decode(ShowPreset.self, from: JSONSerialization.data(withJSONObject: json))
-        // The old tap-tempo key becomes a scene; Group D keys 9 . 0 ENT are scenes 9-12.
+        // The old tap-tempo key becomes a scene; D "." is autopilot, 9 0 ENT are scenes.
         #expect(loaded.midiMappings.map(\.number) == [69, 100, 83, 72, 73, 74])
-        #expect(loaded.midiMappings.dropFirst(2).map(\.action) == (8..<12).map { .recallScene($0) })
+        #expect(loaded.midiMappings.dropFirst(2).map(\.action)
+                == [.recallScene(8), .toggleAutopilot, .recallScene(10), .recallScene(11)])
         #expect(!loaded.midiMappings.contains { $0.action == .tapTempo })
         #expect(loaded.midiPadLayout == ShowPreset.currentMIDIPadLayout)
 
         // A preset saved with the new layout is not migrated a second time.
         let again = try JSONDecoder().decode(ShowPreset.self, from: JSONEncoder().encode(loaded))
         #expect(again.midiMappings.map(\.number) == [69, 100, 83, 72, 73, 74])
+
+        // Layout 2 presets (all of Group D scenes): the default "." scene becomes autopilot,
+        // a "." key the user re-learned to something else stays as it is.
+        var layout2 = ShowPreset()
+        layout2.midiMappings = [
+            MIDIMapping(kind: .noteOn, number: 72, mode: .latch, action: .recallScene(9)),
+            MIDIMapping(kind: .noteOn, number: 73, mode: .latch, action: .recallScene(10)),
+        ]
+        layout2.midiPadLayout = 2
+        let upgraded = try JSONDecoder().decode(ShowPreset.self, from: JSONEncoder().encode(layout2))
+        #expect(upgraded.midiMappings.map(\.action) == [.toggleAutopilot, .recallScene(10)])
+        #expect(upgraded.midiMappings[0].mode == .toggle)
+        layout2.midiMappings = [MIDIMapping(kind: .noteOn, number: 72, mode: .latch, action: .recallScene(3))]
+        let learned = try JSONDecoder().decode(ShowPreset.self, from: JSONEncoder().encode(layout2))
+        #expect(learned.midiMappings.map(\.action) == [.recallScene(3)])
     }
 
     @Test func showPresetJSONRoundTrip() throws {
