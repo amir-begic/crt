@@ -293,6 +293,18 @@ public final class MetalRenderEngine: @unchecked Sendable {
         layerLock.withLockUnchecked { $0.preview = layer }
     }
 
+    /// Detaches `layer` only if it is still the preview target. The preview moves between the
+    /// Control Deck and the pop-out window, and the view being torn down must not detach the
+    /// layer that has just taken over.
+    public func detachPreviewLayer(_ layer: CAMetalLayer) {
+        layerLock.withLockUnchecked { if $0.preview === layer { $0.preview = nil } }
+    }
+
+    /// The current preview target (tests only).
+    public var previewLayerForTesting: CAMetalLayer? {
+        layerLock.withLockUnchecked { $0.preview }
+    }
+
     public func setRenderResolution(width: Int, height: Int) {
         let clampedW = min(max(width, 640), 3840)
         let clampedH = min(max(height, 360), 2160)

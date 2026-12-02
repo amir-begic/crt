@@ -73,6 +73,17 @@ The Control Deck is styled as a dark instrument faceplate, inspired by Teenage E
 
 All colors, fonts, spacing and control styles live in [`Sources/CRTUI/CRTTheme.swift`](Sources/CRTUI/CRTTheme.swift). Views don't hard-code visual values; change the tokens there.
 
+### Pop-out preview
+
+To keep an eye on the output while the DJ software runs fullscreen, press **pop out** on the preview (or **⌘⇧P**, View menu). The preview moves into a small floating window that:
+
+- stays on top, also over fullscreen apps in their own Space (e.g. Rekordbox in fullscreen),
+- doesn't take keyboard focus from the DJ software when clicked or dragged,
+- can be dragged anywhere and resized (it keeps 16:9),
+- remembers its position and size, and reopens at launch if it was open when CRT quit.
+
+Close it (or press **dock** in the Control Deck, or ⌘⇧P again) to put the preview back into the Control Deck.
+
 ### UI snapshots
 
 To check the UI without Screen Recording permission, have the app render its own window to a PNG and quit:

@@ -38,6 +38,11 @@ public final class PerformanceEngineController: ObservableObject {
     @Published public var activePunchIns: [PunchInFXKind: Float] = [:]
     /// The scene pad last recalled or saved (lit in the Group D pad mirror).
     @Published public var activeScenePad: Int? = nil
+    /// The preview is in its own floating window instead of the Control Deck.
+    @Published public private(set) var isPreviewPoppedOut = false
+    private var previewPanel: PreviewPopoutPanel?
+    private var previewPanelCloseObserver: NSObjectProtocol?
+    private static let previewPoppedOutKey = "previewPoppedOut"
 
     /// 30 Hz meters & MIDI monitor, isolated so they don't invalidate the whole Control Deck.
     public let monitor = LiveMonitorModel()
@@ -259,6 +264,64 @@ public final class PerformanceEngineController: ObservableObject {
         let pixelH = Int(frame.height * targetScreen.backingScaleFactor)
         renderEngine.setRenderResolution(width: min(pixelW, 1920), height: min(pixelH, 1080))
         startDisplayLink(displayID: displayID)
+    }
+
+    // MARK: - Preview pop-out
+
+    public func togglePreviewPopout() {
+        if isPreviewPoppedOut { dockPreview() } else { popOutPreview() }
+    }
+
+    /// Moves the preview into a floating window that stays on top of fullscreen apps.
+    public func popOutPreview() {
+        if let panel = previewPanel {
+            panel.orderFrontRegardless()
+            return
+        }
+        let panel = PreviewPopoutPanel(device: renderEngine.device)
+        previewPanel = panel
+        renderEngine.attachPreviewLayer(panel.surface.metalLayer)
+        previewPanelCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: panel, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.previewPanelDidClose() }
+        }
+        // Show without activating CRT, so a fullscreen DJ app keeps focus.
+        panel.orderFrontRegardless()
+        panel.surface.updateDrawableSize()
+        isPreviewPoppedOut = true
+        UserDefaults.standard.set(true, forKey: Self.previewPoppedOutKey)
+    }
+
+    /// Closes the floating preview; the Control Deck shows the preview again.
+    public func dockPreview() {
+        previewPanel?.close() // → previewPanelDidClose
+    }
+
+    /// Reopens the floating preview if it was open when CRT last quit.
+    public func restorePreviewPopout() {
+        if UserDefaults.standard.bool(forKey: Self.previewPoppedOutKey) { popOutPreview() }
+    }
+
+    private func previewPanelDidClose() {
+        guard let panel = previewPanel else { return }
+        renderEngine.detachPreviewLayer(panel.surface.metalLayer)
+        if let observer = previewPanelCloseObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        previewPanelCloseObserver = nil
+        previewPanel = nil
+        // The deck view re-attaches its own layer when SwiftUI puts it back.
+        isPreviewPoppedOut = false
+        // Remember a deliberate close, but not the close that happens when CRT quits.
+        if !isTerminating { UserDefaults.standard.set(false, forKey: Self.previewPoppedOutKey) }
+    }
+
+    private var isTerminating = false
+
+    /// Called when the app quits, so the pop-out reopens next launch if it was open.
+    public func prepareForTermination() {
+        isTerminating = true
     }
 
     public func closeHDMIOutput() {
