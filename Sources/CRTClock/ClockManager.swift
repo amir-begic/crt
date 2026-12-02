@@ -15,9 +15,22 @@ public protocol ClockSource: AnyObject, Sendable {
     func setManualBPM(_ bpm: Double)
     /// Multiplies the tempo, e.g. ×2 / ÷2 to fix a half- or double-tempo reading.
     func scaleTempo(by factor: Double)
+    /// Makes the beat nearest to `hostTime` beat 1 of the bar (the user clicked on the "one").
+    func setDownbeat(at hostTime: Double)
 }
 
 extension ClockSource {
+    public func setDownbeat(at hostTime: Double) {
+        let shift = Self.downbeatShift(beatPosition: snapshot(at: hostTime).beatPosition)
+        if shift != 0 { nudgePhase(beats: Double(shift)) }
+    }
+
+    /// Whole beats to move forward so the beat nearest to `beatPosition` is beat 0 of a bar.
+    static func downbeatShift(beatPosition: Double) -> Int {
+        let nearest = Int(beatPosition.rounded())
+        return (4 - ((nearest % 4) + 4) % 4) % 4
+    }
+
     public func scaleTempo(by factor: Double) {
         let current = snapshot(at: ProcessInfo.processInfo.systemUptime).bpm
         setManualBPM(current * factor)
@@ -335,11 +348,12 @@ public final class ClockManager: @unchecked Sendable {
 
     private let triggerLock = OSAllocatedUnfairLock<PendingTrigger?>(initialState: nil)
 
-    /// `onsetHistory` feeds the audio-detected clock; pass the capture engine's history.
-    public init(onsetHistory: OnsetHistory = OnsetHistory()) {
+    /// `onsetHistory` and `beatFeatures` feed the audio-detected clock (tempo and beat 1 of the
+    /// bar); pass the capture engine's.
+    public init(onsetHistory: OnsetHistory = OnsetHistory(), beatFeatures: BeatFeatureHistory? = nil) {
         self.sources = [
             .abletonLink: AbletonLinkClockSource(),
-            .audioTap: AudioBeatClockSource(history: onsetHistory),
+            .audioTap: AudioBeatClockSource(history: onsetHistory, features: beatFeatures),
             .proDJLink: ProDJLinkClockSource()
         ]
     }
@@ -382,6 +396,11 @@ public final class ClockManager: @unchecked Sendable {
 
     public func scaleTempo(by factor: Double) {
         sources[activeKind]?.scaleTempo(by: factor)
+    }
+
+    /// The beat playing now is beat 1 of the bar (the beat display was clicked).
+    public func setDownbeat() {
+        sources[activeKind]?.setDownbeat(at: ProcessInfo.processInfo.systemUptime)
     }
 
     /// Queues a clip pad switch on the next beat-quantize boundary (or returns immediately if `.off`).

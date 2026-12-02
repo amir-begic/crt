@@ -104,7 +104,7 @@ CRT's default clock (**clock: audio**) follows the tempo of the music it hears t
 - **Tempo range:** detected tempos are folded into **80–160 BPM**, which is exactly one octave, so every tempo has one place in it. 85 BPM hip-hop stays 85, 128 house stays 128, and 172 drum & bass reads as 86. Press **×2** or **÷2** to fix a half- or double-tempo reading; CRT keeps that choice while the groove continues.
 - **+ / −** (next to ×2 / ÷2) nudge the beat forward or back in small steps to line it up with the music; **⌥-click** moves it by a whole beat.
 - **tap** sets tempo and beat immediately. CRT goes back to following the music as soon as the detected tempo agrees with your taps, or after it has clearly disagreed for 8 seconds.
-- **Beat 1 of the bar** isn't detected: the beat lights land on the beats, but the bar count starts wherever CRT locked. Move it with the nudge keys: **⌥-click + / −** shifts the beat by a whole beat.
+- **Beat 1 of the bar** is found from the music: the clap or snare on 2 and 4, and the extra kick and bass on 1. About 10–15 seconds after locking (roughly 6 bars), the first beat light lands on beat 1 and stays there; CRT only moves the bar when one position clearly wins for 2 seconds. Tracks without a backbeat or accent (some minimal techno) may stay where they locked. To set it by hand, **click the beat lights** right on the "one" of the music: that beat becomes beat 1 at once. (**⌥-click + / −** shifts by a whole beat too.) CRT keeps your choice for 8 seconds, then goes on detecting, so it moves the bar again only if the music clearly says otherwise. With the audio clock only (not Link or Pro DJ Link).
 
 **Input key** (right of the audio display) shows what CRT hears: `in: rkbx` (Rekordbox only), `in: mix` (every app, notification sounds included: the fallback while Rekordbox isn't running; CRT switches to Rekordbox by itself as soon as it starts, and back to the mix if it quits) or `in: line`. Click it to toggle line-in.
 
@@ -114,14 +114,14 @@ CRT's default clock (**clock: audio**) follows the tempo of the music it hears t
 CRT_TEMPO_LOG=1 dist/CRT.app/Contents/MacOS/CRTApp
 ```
 
-How it works: the audio analyzer emits an onset-strength value every 256 samples ([`AudioAnalyzerDSP`](Sources/CRTAudio/AudioAnalyzerDSP.swift) → [`OnsetHistory`](Sources/CRTCore/OnsetHistory.swift)). Four times a second, [`TempoEstimator`](Sources/CRTClock/TempoEstimator.swift) autocorrelates the last 8 seconds, scores candidate tempos on up to eight beat multiples, and finds the beat phase. [`AudioBeatClockSource`](Sources/CRTClock/AudioBeatClockSource.swift) turns that into a steady beat clock.
+How it works: the audio analyzer emits an onset-strength value (plus kick, snare and bass levels) every 256 samples ([`AudioAnalyzerDSP`](Sources/CRTAudio/AudioAnalyzerDSP.swift) → [`OnsetHistory`](Sources/CRTCore/OnsetHistory.swift)). Four times a second, [`TempoEstimator`](Sources/CRTClock/TempoEstimator.swift) autocorrelates the last 8 seconds, scores candidate tempos on up to eight beat multiples, and finds the beat phase. [`AudioBeatClockSource`](Sources/CRTClock/AudioBeatClockSource.swift) turns that into a steady beat clock, and [`DownbeatDetector`](Sources/CRTClock/DownbeatDetector.swift) scores the four positions of the bar over the last 16 seconds to find beat 1.
 
 ### Tempo bench
 
 Runs audio through the real analyzer and clock offline, with simulated time:
 
 ```bash
-swift run -c release CRTTempoBench              # synthetic scenarios with known tempo (pass/fail)
+swift run -c release CRTTempoBench              # synthetic scenarios with known tempo and beat 1 (pass/fail)
 swift run -c release CRTTempoBench track.m4a    # detected tempo, second by second, for real files
 ```
 

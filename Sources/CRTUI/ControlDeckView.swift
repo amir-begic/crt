@@ -100,7 +100,7 @@ public struct ControlDeckView: View {
             wordmark
 
             DisplayWindow(padding: S.m, height: CRTTheme.Size.displayHeight) {
-                BeatReadout(monitor: engine.monitor)
+                BeatReadout(monitor: engine.monitor, onSetDownbeat: { engine.clockManager.setDownbeat() })
             }
             .fixedSize()
 
@@ -875,6 +875,8 @@ private struct PadKey: View {
 
 private struct BeatReadout: View {
     @ObservedObject var monitor: LiveMonitorModel
+    /// Clicking the beat lights makes the beat playing now beat 1 of the bar.
+    var onSetDownbeat: () -> Void = {}
 
     var body: some View {
         HStack(alignment: .center, spacing: CRTTheme.Space.m) {
@@ -890,6 +892,14 @@ private struct BeatReadout: View {
                         LED(isOn: monitor.beatInBar == beatIdx, size: 7)
                     }
                 }
+                // A generous click target around the small lights.
+                .padding(CRTTheme.Space.xs)
+                .contentShape(Rectangle())
+                .onTapGesture { onSetDownbeat() }
+                .padding(-CRTTheme.Space.xs)
+                .help("Click on the \"one\" of the music to make it beat 1. CRT keeps your choice for 8 s, then goes on detecting beat 1 by itself.")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("set beat 1")
                 ClockSyncStatus(source: monitor.clockSource, peers: monitor.clockPeers, syncState: monitor.clockSyncState)
             }
         }

@@ -16,6 +16,12 @@ import os
 /// A new tempo (e.g. after a mix) is only adopted once it has been stable for
 /// `tempoChangeHold`, and every phase change glides over about a beat instead of jumping.
 /// Corrections only ever move the phase by a fraction of a beat, so the bar count is kept.
+///
+/// **Beat 1 of the bar:** while locked, `DownbeatDetector` looks at the last ~16 s of kick,
+/// snare and bass (`BeatFeatureHistory`). When one bar position clearly wins for
+/// `downbeatHold`, the bar count moves forward by 1–3 whole beats so beat 1 of the music is
+/// beat 0 of the bar. Setting the bar by hand (clicking the beat display, or a whole-beat
+/// ⌥-nudge) is kept for `manualBarHold`; after that detection carries on from there.
 public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
     public let kind: ClockSourceKind = .audioTap
 
@@ -46,6 +52,14 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
     static let tempoSettle: Double = 4.0
     /// Audio older than this means the input stopped.
     static let staleAudio: Double = 1.0
+    /// Seconds of kick / snare / bass the downbeat detector looks at.
+    static let downbeatWindow: Double = 16.0
+    /// Minimum score margin of the winning bar position.
+    static let minDownbeatConfidence: Double = 0.15
+    /// The same bar position must win for this long before the bar count moves.
+    static let downbeatHold: Double = 2.0
+    /// After the user sets the bar by hand, downbeat detection leaves it alone this long.
+    static let manualBarHold: Double = 8.0
 
     // MARK: State
 
@@ -58,6 +72,10 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
         var slewEnd: Double = 0.0
         /// Local offset from `nudgePhase`, kept separate so detection doesn't undo it.
         var phaseOffset: Double = 0.0
+        /// Whole beats added by downbeat detection so beat 1 of the music is beat 0 of the bar.
+        var barOffset: Double = 0.0
+        /// When the user last moved the bar by hand (a nudge of half a beat or more).
+        var lastManualBarMove: Double = -.infinity
         var sync: ClockSyncState = .locking
         var manualSince: Double = 0.0
         var taps: [Double] = []
@@ -111,7 +129,15 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
     }
 
     private let history: OnsetHistory
+    private let features: BeatFeatureHistory?
     private let lock: OSAllocatedUnfairLock<Timeline>
+    // Downbeat detection (owned by `queue`, like the estimator).
+    private var kickScratch: [Float] = []
+    private var snareScratch: [Float] = []
+    private var bassScratch: [Float] = []
+    private var downbeatCandidate: (shift: Int, since: Double)?
+    /// The latest downbeat estimate, for diagnostics.
+    public private(set) var lastDownbeat: DownbeatEstimate?
 
     // Owned by `queue` (or the caller of `update(now:)` when driven manually, e.g. in tests).
     private var estimator: TempoEstimator
@@ -124,10 +150,12 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
 
     public init(
         history: OnsetHistory,
+        features: BeatFeatureHistory? = nil,
         initialBPM: Double = 128.0,
         estimator: TempoEstimator = TempoEstimator(onsetLatency: AudioBeatClockSource.defaultOnsetLatency)
     ) {
         self.history = history
+        self.features = features
         self.estimator = estimator
         let now = ProcessInfo.processInfo.systemUptime
         self.lock = OSAllocatedUnfairLock(initialState: Timeline(bpm: initialBPM, anchorTime: now))
@@ -157,7 +185,7 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
 
     public func snapshot(at hostTime: Double) -> BeatSnapshot {
         let (beatPos, bpm, sync) = lock.withLock { s in
-            (s.beat(at: hostTime) + s.phaseOffset, s.bpm, s.sync)
+            (s.beat(at: hostTime) + s.phaseOffset + s.barOffset, s.bpm, s.sync)
         }
         func wrap(_ x: Double, _ m: Double) -> Double {
             let r = x.truncatingRemainder(dividingBy: m)
@@ -200,7 +228,25 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
     }
 
     public func nudgePhase(beats: Double) {
-        lock.withLock { $0.phaseOffset += beats }
+        nudgePhase(beats: beats, at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    public func setDownbeat(at hostTime: Double) {
+        lock.withLock { s in
+            let beat = s.beat(at: hostTime) + s.phaseOffset + s.barOffset
+            s.barOffset += Double(Self.downbeatShift(beatPosition: beat))
+            // Counts as setting the bar by hand even when it was already right.
+            s.lastManualBarMove = hostTime
+        }
+    }
+
+    /// `nudgePhase` at a given time (tests drive the clock with their own time).
+    func nudgePhase(beats: Double, at now: Double) {
+        lock.withLock { s in
+            s.phaseOffset += beats
+            // Moving by half a beat or more is the user setting the bar by hand.
+            if abs(beats) >= 0.5 { s.lastManualBarMove = now }
+        }
     }
 
     public func setManualBPM(_ bpm: Double) {
@@ -252,6 +298,7 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
         lastEstimate = estimate
         if Self.diagnosticsEnabled { logDiagnostics(now: now, info: info, stale: stale, estimate: estimate, change: changeEstimate) }
 
+        defer { updateDownbeat(now: now) }
         lock.withLock { s in
             guard let est = estimate, Self.isUsable(est) else {
                 // No usable beat: keep running on the current timeline.
@@ -269,6 +316,43 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
         }
     }
 
+    // MARK: Downbeat
+
+    /// Moves the bar count when `DownbeatDetector` has clearly found beat 1 for `downbeatHold`.
+    private func updateDownbeat(now: Double) {
+        guard let features else { return }
+        let timeline = lock.withLock { $0 }
+        guard timeline.sync == .locked,
+              now - timeline.acquiredAt >= Self.tempoSettle,
+              now - timeline.lastManualBarMove >= Self.manualBarHold
+        else {
+            downbeatCandidate = nil
+            return
+        }
+        let frames = min(features.capacity, Int(Self.downbeatWindow * 200))
+        let info = features.kick.copyNewest(maxFrames: frames, into: &kickScratch)
+        _ = features.snare.copyNewest(maxFrames: frames, into: &snareScratch)
+        _ = features.bass.copyNewest(maxFrames: frames, into: &bassScratch)
+        guard info.count > 0, now - info.newestFrameTime <= Self.staleAudio else { return }
+
+        let estimate = DownbeatDetector.estimate(
+            kick: kickScratch, snare: snareScratch, bass: bassScratch,
+            frameRate: info.frameRate, newestFrameTime: info.newestFrameTime,
+            beatAt: { timeline.beat(at: $0) + timeline.phaseOffset + timeline.barOffset }
+        )
+        lastDownbeat = estimate
+        guard let estimate, estimate.confidence >= Self.minDownbeatConfidence, estimate.shift != 0 else {
+            downbeatCandidate = nil
+            return
+        }
+        if downbeatCandidate?.shift != estimate.shift {
+            downbeatCandidate = (estimate.shift, now)
+        }
+        guard let candidate = downbeatCandidate, now - candidate.since >= Self.downbeatHold else { return }
+        lock.withLock { $0.barOffset += Double(candidate.shift) }
+        downbeatCandidate = nil
+    }
+
     // MARK: Diagnostics
 
     /// `CRT_TEMPO_LOG=1` prints one line per second describing what detection sees.
@@ -284,10 +368,13 @@ public final class AudioBeatClockSource: ClockSource, @unchecked Sendable {
             return String(format: "%.2f bpm conf %.2f level %.4f recent %.4f usable %@",
                           e.bpm, e.confidence, e.onsetLevel, e.recentOnsetLevel, Self.isUsable(e) ? "yes" : "no")
         }
+        let downbeat = lastDownbeat.map {
+            String(format: "shift %d conf %.2f bars %d", $0.shift, $0.confidence, $0.bars)
+        } ?? "none"
         let line = String(
-            format: "[tempo] frames %d @ %.1f Hz, newest %.2fs ago%@ | 8s: %@ | 4s: %@ | clock %.2f %@\n",
+            format: "[tempo] frames %d @ %.1f Hz, newest %.2fs ago%@ | 8s: %@ | 4s: %@ | clock %.2f %@ beat %d | downbeat %@\n",
             info.count, info.frameRate, now - info.newestFrameTime, stale ? " (STALE)" : "",
-            fmt(estimate), fmt(change), snap.bpm, snap.syncState.rawValue
+            fmt(estimate), fmt(change), snap.bpm, snap.syncState.rawValue, snap.beatInBar + 1, downbeat
         )
         FileHandle.standardError.write(Data(line.utf8))
     }
