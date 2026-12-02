@@ -14,6 +14,8 @@ public struct MetalPreviewView: NSViewRepresentable {
         self.renderEngine = renderEngine
     }
 
+    public func makeCoordinator() -> MetalRenderEngine { renderEngine }
+
     public func makeNSView(context: Context) -> MetalSurfaceView {
         let view = MetalSurfaceView(device: renderEngine.device, lowLatencyDoubleBuffer: false)
         renderEngine.attachPreviewLayer(view.metalLayer)
@@ -22,6 +24,12 @@ public struct MetalPreviewView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: MetalSurfaceView, context: Context) {
         // Drawable size is maintained by MetalSurfaceView.layout(); nothing to sync here.
+    }
+
+    /// Releases the preview target when the deck preview goes away (e.g. popped out), unless
+    /// the pop-out window has already taken it over.
+    public static func dismantleNSView(_ nsView: MetalSurfaceView, coordinator: MetalRenderEngine) {
+        coordinator.detachPreviewLayer(nsView.metalLayer)
     }
 }
 
@@ -291,7 +299,22 @@ public struct ControlDeckView: View {
 
     private var previewMonitor: some View {
         let hdmiActive = engine.selectedOutputScreenIndex != nil
-        return MetalPreviewView(renderEngine: engine.renderEngine)
+        return Group {
+            if engine.isPreviewPoppedOut {
+                // The preview is in the floating window; offer to bring it back.
+                VStack(spacing: S.s) {
+                    Text("preview popped out")
+                        .font(T.displaySmall)
+                        .foregroundStyle(P.displayDim)
+                    Button("dock") { engine.dockPreview() }
+                        .buttonStyle(KeyButtonStyle(minWidth: 44, compact: true))
+                        .help("Bring the preview back into the Control Deck (⌘⇧P)")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                MetalPreviewView(renderEngine: engine.renderEngine)
+            }
+        }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .background(P.display)
             .clipShape(RoundedRectangle(cornerRadius: CRTTheme.Radius.display))
@@ -315,6 +338,14 @@ public struct ControlDeckView: View {
                 TelemetryReadout(monitor: engine.monitor)
                     .padding(.horizontal, S.s)
                     .padding(.vertical, S.xs + S.xxs)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !engine.isPreviewPoppedOut {
+                    Button("pop out") { engine.popOutPreview() }
+                        .buttonStyle(KeyButtonStyle(minWidth: 44, compact: true))
+                        .help("Show the preview in a floating window that stays on top of fullscreen apps (⌘⇧P)")
+                        .padding(S.s)
+                }
             }
     }
 
