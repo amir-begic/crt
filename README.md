@@ -166,7 +166,7 @@ Some of the effects in more detail:
 Group D's keys (1–9 and ENTER on the K.O. II) hold **scenes**: a complete look you can recall in one hit.
 
 - **Save:** click an empty scene pad in the Control Deck. **Replace:** right-click a scene → **update with current look**. **Clear:** right-click → **clear scene**. A scene holds the clip, the overlay, the glitch generator and its amount, every FX and CRT setting, the morph mode and the audio modulation routes.
-- **Recall:** hit the pad. The scene's clip and overlay come back and the look **glides** over a beat (right-click → **recall** to choose cut, 1 beat or 1 bar). Values glide; modes and generator kinds switch at the start.
+- **Recall:** hit the pad. The scene's clip and overlay come back and the look fades across over a beat (right-click → **scene transition** to choose cut, 1 beat or 1 bar). Values glide; modes and generator kinds switch at the start.
 - **Stays as it is:** the master dimmer, the deck crossfader, the macro knobs and the auto switch. A scene never darkens or flashes the room, and never jumps away from where your knobs are.
 - The pad shows what the scene holds (e.g. `clip 7 · layer 3 · datamosh`), and the recalled scene stays lit.
 - The punch-in pad layout isn't part of a scene, so the same pad always plays the same effect.

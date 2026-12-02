@@ -16,8 +16,8 @@ public enum SceneGlide: String, Codable, CaseIterable, Sendable {
     public var title: String {
         switch self {
         case .cut: return "cut"
-        case .beat: return "glide 1 beat"
-        case .bar: return "glide 1 bar"
+        case .beat: return "1 beat"
+        case .bar: return "1 bar"
         }
     }
 }

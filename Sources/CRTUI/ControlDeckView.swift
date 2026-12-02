@@ -605,7 +605,7 @@ public struct ControlDeckView: View {
         }
         .help(scene == nil
               ? "Click to save the current look here: clip, overlay, generator, FX and audio modulation."
-              : "Click to recall. Right-click to update it with the current look, clear it, or change how recalls glide.")
+              : "Click to recall. Right-click to update it with the current look, clear it, or set the scene transition.")
         .contextMenu {
             Button(scene == nil ? "save current look here" : "update with current look") {
                 engine.captureCurrentScene(toPad: padIndex)
@@ -613,7 +613,7 @@ public struct ControlDeckView: View {
             if scene != nil {
                 Button("clear scene") { engine.clearScene(padIndex) }
             }
-            Menu("recall") {
+            Menu("scene transition") {
                 ForEach(SceneGlide.allCases, id: \.self) { glide in
                     Button {
                         engine.setSceneGlide(glide)
