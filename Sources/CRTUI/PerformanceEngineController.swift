@@ -352,9 +352,10 @@ public final class PerformanceEngineController: ObservableObject {
     }
 
     /// Moves the preview into a floating window that stays on top of fullscreen apps.
-    public func popOutPreview() {
+    /// `show: false` (tests) sets the panel up without putting it on screen.
+    public func popOutPreview(show: Bool = true) {
         if let panel = previewPanel {
-            panel.orderFrontRegardless()
+            if show { panel.orderFrontRegardless() }
             return
         }
         let panel = PreviewPopoutPanel(device: renderEngine.device)
@@ -371,10 +372,10 @@ public final class PerformanceEngineController: ObservableObject {
             MainActor.assumeIsolated { self?.previewPanelDidClose() }
         }
         // Show without activating CRT, so a fullscreen DJ app keeps focus.
-        panel.orderFrontRegardless()
+        if show { panel.orderFrontRegardless() }
         panel.surface.updateDrawableSize()
         isPreviewPoppedOut = true
-        UserDefaults.standard.set(true, forKey: Self.previewPoppedOutKey)
+        if show { UserDefaults.standard.set(true, forKey: Self.previewPoppedOutKey) }
     }
 
     /// Closes the floating preview; the Control Deck shows the preview again.
