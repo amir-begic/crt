@@ -6,7 +6,7 @@ A native macOS live visual engine for DJ sets, built with **Swift, Metal, AVFoun
 
 - **Clips and overlays in ProRes:** imported videos (`.mov`, `.mp4`) are transcoded in the background to intra-frame **ProRes 422 LT/Proxy**, or **ProRes 4444** for overlays with alpha. Playback uses `AVPlayer` with IOSurface-backed frames wrapped into Metal textures without a copy. Each pad's first frame is decoded ahead of time, so a clip switch shows the new picture at once; motion follows a moment later, once the player is ready.
 - **Audio reactivity without loopback drivers:** captures Rekordbox through a macOS 14.2+ **CoreAudio process tap** (no BlackHole needed), falls back to the system mix while Rekordbox isn't running, or uses a hardware line-in. A `vDSP` analyzer computes 6-band energy, onsets and a breakdown → buildup → drop state.
-- **Beat sync:** by default follows the tempo of the music itself, with tap tempo and ×2 / ÷2 as overrides. **Ableton Link** is available as an alternative clock. **Pro DJ Link** (CDJ network beat packets) is experimental and untested (see the limits below).
+- **Beat sync:** by default follows the tempo of the music itself, with tap tempo, ×2 / ÷2 and phase nudge as overrides. **Ableton Link** is available as an alternative clock. **Pro DJ Link** (CDJ network beat packets) is experimental and untested (see the limits below).
 - **Metal render pipeline:** two video decks with transitions (crossfade, luma wipe, liquid melt, feedback smear), an alpha overlay layer, audio-reactive glitch generators (datamosh, bitcrush, pixel drip, sparkle, window cascade), feedback trails and a master FX stack (CRT, VHS, liquid warp, strobe, plus the punch-ins below). Compositing runs in 16-bit float linear light; the output is sRGB-encoded 8-bit.
 - **Pad controller over MIDI:** four 12-pad groups (clips, overlays, momentary punch-in FX with velocity, scenes), **MIDI Learn** for any note or CC, a raw MIDI monitor, and a 3×4 pad mirror. The default mapping matches the K.O. II's pad layout; other controllers work through MIDI Learn.
 - **Live use:** a Control Deck window plus a clean fullscreen output on a second display (HDMI/projector) with hot-plug recovery, a **LIVE LOCK** mode (keeps the app from napping and blocks background transcoding), and `.crtset` show presets.
@@ -91,8 +91,9 @@ CRT's default clock (**clock: audio**) follows the tempo of the music it hears t
 - **Status** under the beat LEDs: `audio` (orange, following the music), `locking…` (no confident tempo yet), `hold` (breakdown or silence: keeps the last tempo and beat running), `tap` (you set the tempo).
 - **Locking** takes about 5 seconds of a steady beat. After a cut to a track with a different tempo, it switches within about 4–6 seconds, gliding the beat into place rather than jumping.
 - **Tempo range:** detected tempos are folded into **80–160 BPM**, which is exactly one octave, so every tempo has one place in it. 85 BPM hip-hop stays 85, 128 house stays 128, and 172 drum & bass reads as 86. Press **×2** or **÷2** to fix a half- or double-tempo reading; CRT keeps that choice while the groove continues.
+- **+ / −** (next to ×2 / ÷2) nudge the beat forward or back in small steps to line it up with the music; **⌥-click** moves it by a whole beat.
 - **tap** sets tempo and beat immediately. CRT goes back to following the music as soon as the detected tempo agrees with your taps, or after it has clearly disagreed for 8 seconds.
-- **Beat 1 of the bar** isn't detected: the beat lights land on the beats, but the bar count starts wherever CRT locked. There's no control to move the downbeat yet.
+- **Beat 1 of the bar** isn't detected: the beat lights land on the beats, but the bar count starts wherever CRT locked. Move it with the nudge keys: **⌥-click + / −** shifts the beat by a whole beat.
 
 **Input key** (right of the audio display) shows what CRT hears: `in: rkbx` (Rekordbox only), `in: mix` (every app, notification sounds included: the fallback while Rekordbox isn't running; CRT switches to Rekordbox by itself as soon as it starts, and back to the mix if it quits) or `in: line`. Click it to toggle line-in.
 
@@ -117,7 +118,7 @@ swift run -c release CRTTempoBench track.m4a    # detected tempo, second by seco
 
 Beat sync uses the [Ableton Link](https://github.com/Ableton/link) SDK (© Ableton AG), vendored as a git submodule in `Vendor/link` and licensed under **GPLv2-or-later**. Distributing a CRT build that includes Link requires either releasing CRT under a GPL-compatible licence or a proprietary licence from Ableton (link-devs@ableton.com).
 
-CRT only follows the Link session. It never sends a tempo or beat change, so tap tempo and manual BPM in CRT can't change Rekordbox's tempo.
+CRT only follows the Link session. It never sends a tempo or beat change, so tap tempo, nudge and manual BPM in CRT can't change Rekordbox's tempo.
 
 ### Syncing with Rekordbox
 
@@ -129,7 +130,7 @@ Rekordbox's Link only works in one direction. The Link session has its own BPM, 
 4. Turn on the deck's **LINK** button (it replaces BEAT SYNC while Link is on) for each deck that should play at the Link tempo.
 5. Start CRT with the clock set to **ableton link**. The status under the beat LEDs shows `link N` in orange when CRT is synced with N peers, or `int clock` when it has no peers and is running its internal clock.
 
-Limits on Rekordbox's side: a deck can't follow Link when the BPM is outside its ±100% tempo range, or when DVS is in REL or ABS mode. Users report that Rekordbox sometimes gets a playing deck's downbeat wrong, so CRT's beat LEDs can be correct for the Link session but off from the track.
+Limits on Rekordbox's side: a deck can't follow Link when the BPM is outside its ±100% tempo range, or when DVS is in REL or ABS mode. Users report that Rekordbox sometimes gets a playing deck's downbeat wrong, so CRT's beat LEDs can be correct for the Link session but off from the track. Use the nudge keys to line them up.
 
 **At gigs:** Link has no master, so any Link app on the same network (Ableton Live, a phone app) can change the session tempo, and Rekordbox decks with deck LINK on will follow it. Run the DJ laptop on its own network, or make sure nothing else on it has Link turned on. If Link misbehaves, switch CRT's clock back to **audio**; your decks aren't affected either way.
 

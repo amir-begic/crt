@@ -63,6 +63,11 @@ public struct ControlDeckView: View {
 
     // MARK: - Transport strip
 
+    /// Phase nudge per click in beats: a fine step, or a whole beat while ⌥ is held.
+    static func nudgeStep(optionHeld: Bool = NSEvent.modifierFlags.contains(.option)) -> Double {
+        optionHeld ? 1.0 : 0.04
+    }
+
     /// Input key legend: what is actually being captured.
     static func inputLabel(_ target: CaptureTarget) -> String {
         switch target {
@@ -106,6 +111,20 @@ public struct ControlDeckView: View {
                     .help("Halve the tempo")
             }
             .fixedSize()
+
+            // Phase nudge: a small step per click to line the beat up with the music, or a
+            // whole beat with ⌥ to move the downbeat (beat 1 isn't detected).
+            VStack(spacing: S.xxs) {
+                Button("+") { engine.clockManager.nudgePhase(beats: Self.nudgeStep()) }
+                    .buttonStyle(KeyButtonStyle(minWidth: 28, compact: true))
+                    .help("Nudge the beat forward (⌥-click: one whole beat)")
+                Button("−") { engine.clockManager.nudgePhase(beats: -Self.nudgeStep()) }
+                    .buttonStyle(KeyButtonStyle(minWidth: 28, compact: true))
+                    .help("Nudge the beat back (⌥-click: one whole beat)")
+            }
+            .fixedSize()
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("phase nudge")
 
             KeyMenu(
                 legend: "clock",
