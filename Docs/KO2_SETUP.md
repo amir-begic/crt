@@ -1,47 +1,46 @@
-# Teenage Engineering EP-133 K.O. II — Live MIDI Setup Guide
+# Teenage Engineering EP-133 K.O. II — MIDI Setup Guide
 
-Connect your **EP-133 K.O. II** directly to your MacBook M4 via **USB-C** (class-compliant MIDI — no drivers needed).
+`crt`'s default MIDI mapping is laid out for the EP-133 K.O. II. Connect it to the Mac over **USB-C**. It's class-compliant MIDI, so it needs no driver, and `crt` picks it up when it's plugged in. Other pad controllers work too: bind their pads with **MIDI Learn** (right-click a pad in the Control Deck).
 
-## 1. Create a Silent "Visual Controller" Project on the K.O. II
+## 1. Prepare the K.O. II
 
-So your pads trigger visuals in `crt` without firing internal drum samples:
+- **Channel:** nothing to set. `crt`'s default mappings listen on every MIDI channel, so the K.O. II's default (all groups on channel 1) works. Keep every pad on the same channel and its default note; a pad with its own channel or note set will trigger the wrong thing (see Troubleshooting).
+- **Sounds:** leave a sound on every pad you play. A pad whose sound is set up so that it sends velocity 0 does nothing in `crt`. To keep the K.O. II quiet while it drives visuals, turn its volume down instead.
+- **Velocity:** turn pad velocity on so hit strength reaches `crt` (see section 3).
 
-1. Switch to an empty Project slot on the K.O. II (e.g., Project `9`).
-2. Hold **`SHIFT` + `SOUND`** to enter Sound Edit mode.
-3. For each pad you want to use as a pure MIDI trigger:
-   - Press **`+` / `-`** until you reach the MIDI settings (`mid. chn`).
-   - Turn **Knob X** to assign MIDI channels cleanly by Group:
-     - **Group A (Base Video Clips):** Channel `1` (or Omni, Notes `36–47`)
-     - **Group B (Overlays & Procedural Layers):** Channel `2` (Notes `48–59`)
-     - **Group C (Momentary Punch-In FX):** Channel `3` (Notes `60–71`)
-     - **Group D (Scenes):** Channel `4` (Notes `72–83`)
-   - Setting a pad's sound slot to `000` (empty) sends MIDI notes without wasting internal audio voices.
+## 2. Default layout
 
-## 2. Default `crt` Performance Layout
-
-| K.O. II Group | Mode | Default Behavior in `crt` |
+| Group | Notes | Pads in `crt` |
 | :--- | :--- | :--- |
-| **Group A** (12 Pads) | **Latch** (Optional Beat Quantize) | Instant switch to Video Clip `1–12` via active Morph Transition |
-| **Group B** (12 Pads) | **Toggle / Momentary** | Layer ProRes 4444 alpha overlays, logos, & procedural oscilloscopes |
-| **Group C** (12 Pads) | **Momentary Punch-In FX** | Hold to engage the effect assigned to the pad. Default: CRT Overdrive, VHS Tear, Glyph, Beat Strobe, Code (ASCII art), 1/8 and 1/16 Stutter, RGB Split, Hue Flip, Tunnel, Zoom, Blackout. Reassign any pad from the 16-effect library (adds Tile, Slit-scan and Type flash) in **Settings (⌘,)** or the pad's right-click menu. |
-| **Group D** (12 Pads) | **Scenes** | 12 scenes: click an empty pad to save the current look (clip, overlay, FX), hit it to recall. The recalled scene stays lit. Tap tempo is the **tap** key in the top bar. |
+| **A** | 36–47 | **Clips** (latch): switch to clip 1–12 using the current morph transition, quantized to the beat grid. |
+| **B** | 48–59 | **Overlays** (toggle): show or hide the ProRes 4444 alpha overlay on that pad. |
+| **C** | 60–71 | **Punch-in FX** (momentary, velocity-sensitive): hold to engage the pad's effect. Default: CRT Overdrive, VHS Tear, Glyph, Beat Strobe, Code (ASCII art), 1/8 and 1/16 Stutter, RGB Split, Hue Flip, Tunnel, Zoom, Blackout. Reassign any pad from the 16-effect library (adds Tile, Slit-scan and Type flash) in **Settings (⌘,)** or the pad's right-click menu. |
+| **D** | 72–83 | **Scenes**: click an empty pad in the Control Deck to save the current look (clip, overlay, FX); hit it to recall. The recalled scene stays lit. |
 
-**Pad order:** the K.O. II numbers each group's notes from the bottom row up, measured on the device:
+Tap tempo and ×2 / ÷2 are in the Control Deck's top bar.
+
+**Pad order:** the K.O. II numbers each group's notes from the bottom row up:
 
 | Key | `.` | `0` | `ENTER` | `1` | `2` | `3` | `4` | `5` | `6` | `7` | `8` | `9` |
 | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| Note (base +) | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 |
+| Note (group base +) | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 |
 
-`crt`'s default mapping follows this, so each key triggers the pad with the same label in the Control Deck. Presets saved before this was fixed are migrated when they load (MIDI-learned notes are left unchanged).
+`crt`'s default mapping follows this, so each key triggers the pad with the same label in the Control Deck. Presets saved with older versions of `crt` are updated when they load; MIDI-learned notes are left unchanged.
 
-**A pad does nothing in `crt`?** Check the MIDI log. If that pad only ever shows `NOTE OFF` (the K.O. II sends a note-on with velocity 0, which MIDI treats as a release), the problem is the pad's setup on the K.O. II, not `crt`. Fix that pad's sound settings on the device until a press shows `NOTE ON … vel=` above 0.
+**No media yet?** Start `crt` with `--test-kit` to fill every pad with labelled test clips, overlays and scenes (see the README).
 
-**A pad triggers something from another group?** That pad's sound has its own MIDI channel or note set on the K.O. II (seen: a group D pad sending channel 2, note 40, which `crt` reads as a group A clip). In **SHIFT + SOUND**, set its MIDI channel and note to match its neighbours (the table above gives the note), or copy a neighbouring pad's sound onto it.
+## 3. Velocity, pressure and knobs
 
-## 3. Expression, Fader & Knobs Reality Check
+- **Velocity:** off by default on the K.O. II, which then sends every hit at velocity 100. Press **SHIFT + ERASE**, type **301** or **302** (the options are shown as `off`, `hi` and `lo`), then **ENTER**. With velocity on, hits range from about 40 to 125.
+- **What pressure does:** each punch-in uses it in its own way. **Code**, **Glyph**, **Tile** and **Type flash** change size (light = fine, hard = big), the **stutters** halve their slice on a hard press, **Slit-scan** reaches further back in time, and the rest scale their amount. Settings (⌘,) shows it per pad.
+- **Aftertouch:** the K.O. II doesn't send any. Holding and squeezing a pad, including its own punch-in FX, sends no poly or channel aftertouch and no CC, so the effect strength is set by how hard the pad is hit. `crt` handles `POLY AT` / `CHAN AT` from controllers that send it, and a Force Touch trackpad gives the same hold-and-squeeze control on the pad mirror.
+- **Knobs and fader:** the default mapping has `CC 12` → Macro X, `CC 13` → Macro Y and `CC 1` → crossfader. Check in the **MIDI log** what your knobs and fader actually send, and bind them with **MIDI Learn** if they differ.
 
-- **Pad Pressure:** Punch-in pads respond to **pad velocity**, and to **aftertouch** while held if your firmware sends it. Each effect uses pressure in its own way: **Code**, **Glyph**, **Tile** and **Type flash** change size (light touch = fine, hard press = big), the **stutters** halve their slice on a hard press, **Slit-scan** reaches further back in time, and the rest scale their amount. Settings (⌘,) shows what pressure does on each pad.
-  - **Turn pad velocity on:** it is **off by default** on the K.O. II, which then sends a fixed velocity. Press **SHIFT + ERASE** to open system settings, type **301** (`pad vel hi`, soft touch) or **302** (`pad vel lo`, vigorous playing), then **ENTER**.
-  - **Aftertouch:** not sent. Measured with a raw MIDI monitor (02.12.2026): holding and squeezing pads, including the K.O. II's own punch-in FX, sends no poly or channel aftertouch and no CC, so the pressure is set by how hard the pad is hit. `crt` still handles `POLY AT` / `CHAN AT` if a firmware update ever adds it.
-- **FX Knobs (OS 2.5+):** `CC 12` (FX Knob X) and `CC 13` (FX Knob Y) map directly to Master FX Macro X & Y in `crt`.
-- **Fader Note:** On stock EP-133 firmware, the physical fader primarily modulates internal audio engine parameters and may not emit user-assignable MIDI CC. Use **`crt`'s built-in MIDI Monitor + 1-Click MIDI Learn** to verify and bind any CC, Note, Velocity, or Aftertouch message your firmware sends—or pair with the Control Deck's trackpad fader / any secondary USB MIDI knob box.
+## 4. Troubleshooting
+
+Open the Control Deck's **midi log** and press the pad.
+
+- **Nothing appears:** check the USB connection; the pads panel shows the connected device next to its LED.
+- **Only `NOTE OFF` appears** (a note-on with velocity 0, which MIDI treats as a release): the pad's sound on the K.O. II is set up so that it sends velocity 0. Check that pad's sound settings (**SHIFT + SOUND**) against a working pad, or copy a working pad's sound onto it.
+- **The pad triggers something from another group** (for example, a group D pad sending channel 2, note 40, which `crt` reads as a group A clip): that pad's sound has its own MIDI channel or note. In **SHIFT + SOUND**, set them to match its neighbours (the table above gives the note), or copy a neighbouring pad's sound onto it.
+- **The wrong pad in the same group lights up:** check that the preset uses the default mapping, or redo the pad with MIDI Learn.

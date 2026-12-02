@@ -85,7 +85,7 @@ public struct MetalFrameUniforms {
     public init() {}
 }
 
-/// Real-time GPU telemetry exposed to the MacBook Control Deck.
+/// Real-time GPU telemetry exposed to the Control Deck.
 public struct RenderTelemetry: Sendable {
     public var fps: Double = 60.0
     public var gpuFrameTimeMs: Double = 0.0
@@ -101,7 +101,7 @@ public struct RenderTelemetry: Sendable {
 }
 
 /// Low-latency Metal-backed `NSView` driving either the external HDMI fullscreen projector
-/// or the MacBook Control Deck live preview pane.
+/// or the Control Deck live preview pane.
 public final class MetalSurfaceView: NSView {
     public let metalLayer = CAMetalLayer()
 
@@ -151,11 +151,11 @@ public final class MetalSurfaceView: NSView {
     }
 }
 
-/// 16-bit linear HDR (`rgba16Float`) Metal 3 Render Graph for Apple Silicon M4.
+/// 16-bit linear HDR (`rgba16Float`) Metal 3 Render Graph for Apple Silicon.
 ///
 /// Renders the full dual-deck + overlay + procedural + feedback + CRT master pipeline ONCE
 /// per vsync inside a single `MTLCommandBuffer`, then zero-copy blits to both the external
-/// HDMI fullscreen output layer and the MacBook preview pane.
+/// HDMI fullscreen output layer and the Control Deck preview.
 public final class MetalRenderEngine: @unchecked Sendable {
     public let device: MTLDevice
     private let commandQueue: MTLCommandQueue
@@ -196,7 +196,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
     private let waveformTexture: MTLTexture
     private let spectrumTexture: MTLTexture
 
-    // Presentable target layers (HDMI fullscreen + MacBook UI preview). CAMetalLayer isn't
+    // Presentable target layers (HDMI fullscreen + Control Deck preview). CAMetalLayer isn't
     // Sendable; the lock only hands the references from the main thread (attach) to the render
     // thread, which is the only place that calls nextDrawable/present, so unchecked is safe.
     private let layerLock = OSAllocatedUnfairLock<(hdmi: CAMetalLayer?, preview: CAMetalLayer?)>(uncheckedState: (nil, nil))
@@ -486,7 +486,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
             enc.endEncoding()
         }
 
-        // Pass 4: Zero-Copy Blit to External HDMI Fullscreen & MacBook Control Preview
+        // Pass 4: Zero-Copy Blit to External HDMI Fullscreen & Control Deck Preview
         let targets = layerLock.withLockUnchecked { $0 }
 
         if let hdmiLayer = targets.hdmi, let drawable = hdmiLayer.nextDrawable() {

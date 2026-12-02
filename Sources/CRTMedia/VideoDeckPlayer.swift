@@ -60,7 +60,7 @@ public final class BankFrameZeroCache: @unchecked Sendable {
     }
 }
 
-/// Zero-copy Unified Memory hardware video deck driven by Apple M4's ProRes/VideoToolbox engine.
+/// Zero-copy Unified Memory hardware video deck played through AVPlayer (IOSurface-backed BGRA frames).
 /// Supports seamless looping, continuous BPM-locked variable playback speed (0.25x..4.0x),
 /// and instantaneous beat-synced stutter jumps.
 public final class VideoDeckPlayer: @unchecked Sendable {

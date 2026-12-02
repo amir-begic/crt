@@ -6,7 +6,7 @@ import ImageIO
 import UniformTypeIdentifiers
 import os
 
-/// Quality profile for the Apple M4 hardware ProRes auto-ingest cache.
+/// Quality profile for the ProRes ingest cache.
 public enum ProResCacheProfile: String, Codable, CaseIterable, Sendable {
     /// ~45 Mbps @ 1080p30 — ultra-lean disk footprint, 100% intra-frame hardware decode.
     case proxy = "ProRes 422 Proxy"
@@ -22,7 +22,7 @@ public enum ProResCacheProfile: String, Codable, CaseIterable, Sendable {
 }
 
 /// Manages automatic background transcoding of imported videos into intra-frame Apple ProRes
-/// (ProRes 422 Proxy/LT for base clips, ProRes 4444 for alpha overlays) using Apple M4's
+/// (ProRes 422 Proxy/LT for base clips, ProRes 4444 for alpha overlays) using Apple Silicon's
 /// dedicated hardware Media Engine, plus thumbnail extraction for the K.O. II pad mirror.
 public final class ProResCacheManager: @unchecked Sendable {
     public let cacheDirectory: URL

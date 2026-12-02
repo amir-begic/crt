@@ -312,7 +312,7 @@ public final class PerformanceEngineController: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         let preserveAlpha = (group == .b)
-        importStatusMessage = "Optimizing \(url.lastPathComponent) via Apple M4 ProRes engine..."
+        importStatusMessage = "Converting \(url.lastPathComponent) to ProRes…"
 
         Task {
             do {
