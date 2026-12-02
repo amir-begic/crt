@@ -8,7 +8,9 @@ import os
 /// Holds pre-decoded Frame-0 `IOSurface`-backed `CVPixelBuffer` instances in Unified Memory
 /// for every pad in the active bank, enabling guaranteed 0-frame clip switching latency.
 public final class BankFrameZeroCache: @unchecked Sendable {
-    private let lock = OSAllocatedUnfairLock<[UUID: CVPixelBuffer]>(initialState: [:])
+    // CVPixelBuffer isn't Sendable, but the buffers are immutable IOSurface-backed frames that
+    // are only read after being published under this lock, so unchecked access is safe.
+    private let lock = OSAllocatedUnfairLock<[UUID: CVPixelBuffer]>(uncheckedState: [:])
 
     public init() {}
 
@@ -19,18 +21,18 @@ public final class BankFrameZeroCache: @unchecked Sendable {
             guard FileManager.default.fileExists(atPath: path) else { continue }
             Task.detached(priority: .utility) { [weak self] in
                 if let buffer = await Self.extractFrameZeroBuffer(from: url) {
-                    self?.lock.withLock { $0[slot.id] = buffer }
+                    self?.lock.withLockUnchecked { $0[slot.id] = buffer }
                 }
             }
         }
     }
 
     public func frameZero(for slotID: UUID) -> CVPixelBuffer? {
-        lock.withLock { $0[slotID] }
+        lock.withLockUnchecked { $0[slotID] }
     }
 
     public func clear() {
-        lock.withLock { $0.removeAll() }
+        lock.withLockUnchecked { $0.removeAll() }
     }
 
     private static func extractFrameZeroBuffer(from url: URL) async -> CVPixelBuffer? {
@@ -58,7 +60,7 @@ public final class BankFrameZeroCache: @unchecked Sendable {
     }
 }
 
-/// Zero-copy Unified Memory hardware video deck driven by Apple M4's ProRes/VideoToolbox engine.
+/// Zero-copy Unified Memory hardware video deck played through AVPlayer (IOSurface-backed BGRA frames).
 /// Supports seamless looping, continuous BPM-locked variable playback speed (0.25x..4.0x),
 /// and instantaneous beat-synced stutter jumps.
 public final class VideoDeckPlayer: @unchecked Sendable {
@@ -79,7 +81,8 @@ public final class VideoDeckPlayer: @unchecked Sendable {
     private var stutterAnchorTime: CMTime?
     private var lastStutterStep: Int = -1
 
-    private let pixelBufferLock = OSAllocatedUnfairLock<CVPixelBuffer?>(initialState: nil)
+    // See BankFrameZeroCache.lock: immutable frames handed between threads, unchecked is safe.
+    private let pixelBufferLock = OSAllocatedUnfairLock<CVPixelBuffer?>(uncheckedState: nil)
 
     public init(name: String) {
         self.name = name
@@ -97,7 +100,7 @@ public final class VideoDeckPlayer: @unchecked Sendable {
         lastStutterStep = -1
 
         if let f0 = frameZeroFallback {
-            pixelBufferLock.withLock { $0 = f0 }
+            pixelBufferLock.withLockUnchecked { $0 = f0 }
             lastValidPixelBuffer = f0
         }
 
@@ -140,7 +143,7 @@ public final class VideoDeckPlayer: @unchecked Sendable {
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferMetalCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: String]()
         ])
         output.suppressesPlayerRendering = true
         return output
@@ -154,7 +157,7 @@ public final class VideoDeckPlayer: @unchecked Sendable {
         player.removeAllItems()
         videoOutputs.withLock { $0 = [] }
         currentSlot = nil
-        pixelBufferLock.withLock { $0 = nil }
+        pixelBufferLock.withLockUnchecked { $0 = nil }
     }
 
     /// Updates playback rate smoothly to lock onto live Rekordbox BPM, and optionally applies
@@ -204,10 +207,10 @@ public final class VideoDeckPlayer: @unchecked Sendable {
             if itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime),
                let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
                 lastValidPixelBuffer = buffer
-                pixelBufferLock.withLock { $0 = buffer }
+                pixelBufferLock.withLockUnchecked { $0 = buffer }
                 return buffer
             }
         }
-        return pixelBufferLock.withLock { $0 } ?? lastValidPixelBuffer
+        return pixelBufferLock.withLockUnchecked { $0 } ?? lastValidPixelBuffer
     }
 }

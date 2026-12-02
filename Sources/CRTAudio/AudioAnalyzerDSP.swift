@@ -79,6 +79,11 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
 
     /// Receives one onset-strength value per hop for tempo detection, if set.
     public var onsetHistory: OnsetHistory?
+    /// Kick, snare and bass per frame, for finding beat 1 of the bar.
+    public var beatFeatures: BeatFeatureHistory?
+    private var lastKickTrigger: Float = 0
+    private var lastSnareTrigger: Float = 0
+    private var lastBassLevel: Float = 0
     private var lastOnsetStrength: Float = 0
 
     /// Drop-detector internals for offline tuning (`CRTTempoBench --trace`).
@@ -147,14 +152,11 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
                 samplesSinceLastHop = 0
                 analyzeCurrentWindow(sampleRate: sampleRate, timestamp: timestamp)
                 didUpdate = true
-                if let history = onsetHistory {
-                    let frameTime = blockEnd - Double(count - 1 - i) / sampleRate
-                    history.push(
-                        lastOnsetStrength,
-                        frameTime: frameTime,
-                        frameRate: sampleRate / Double(Self.hopSize)
-                    )
-                }
+                let frameTime = blockEnd - Double(count - 1 - i) / sampleRate
+                let frameRate = sampleRate / Double(Self.hopSize)
+                onsetHistory?.push(lastOnsetStrength, frameTime: frameTime, frameRate: frameRate)
+                beatFeatures?.push(kick: lastKickTrigger, snare: lastSnareTrigger, bass: lastBassLevel,
+                                   frameTime: frameTime, frameRate: frameRate)
             }
         }
         return didUpdate
@@ -294,6 +296,11 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
         // Onset strength for tempo detection: the raw (un-smoothed) per-hop triggers, weighted
         // towards the kick since four-on-the-floor kicks carry the clearest beat.
         lastOnsetStrength = isSilent ? 0 : kickTrigger + 0.5 * snareTrigger + 0.25 * hatTrigger
+        // Raw (not AGC-normalized) levels for the downbeat detector, which compares the four
+        // beats of the bar against each other.
+        lastKickTrigger = isSilent ? 0 : kickTrigger
+        lastSnareTrigger = isSilent ? 0 : snareTrigger
+        lastBassLevel = isSilent ? 0 : rawBands[0] + rawBands[1]
 
         kickFluxEnv = max(kickTrigger, kickFluxEnv * 0.80)
         snareFluxEnv = max(snareTrigger, snareFluxEnv * 0.78)

@@ -100,6 +100,10 @@ public enum MIDIControlAction: Codable, Equatable, Hashable, Sendable {
     case nudgePhaseBackward
     case cycleMorphMode
     case toggleAutoReactivity
+    /// Autopilot on/off. A note toggles it; a CC sets it (on at 64 and above).
+    case toggleAutopilot
+    /// Drop all FX and go back to a clean picture (the clip keeps playing).
+    case cleanOutput
 }
 
 /// Single persisted MIDI Learn binding.
@@ -136,6 +140,9 @@ public struct SceneSnapshot: Identifiable, Codable, Equatable, Sendable {
     public var clipPadIndex: Int?
     public var overlayPadIndex: Int?
     public var shaderParams: MasterShaderParams
+    /// How the look reacts to the music (audio modulation routes). nil for scenes saved before
+    /// scenes held them: recalling those keeps the current routes.
+    public var modulationRoutes: [ModulationRoute]?
 
     public init(
         id: UUID = UUID(),
@@ -143,7 +150,8 @@ public struct SceneSnapshot: Identifiable, Codable, Equatable, Sendable {
         name: String,
         clipPadIndex: Int? = nil,
         overlayPadIndex: Int? = nil,
-        shaderParams: MasterShaderParams = MasterShaderParams()
+        shaderParams: MasterShaderParams = MasterShaderParams(),
+        modulationRoutes: [ModulationRoute]? = nil
     ) {
         self.id = id
         self.padIndex = padIndex
@@ -151,6 +159,7 @@ public struct SceneSnapshot: Identifiable, Codable, Equatable, Sendable {
         self.clipPadIndex = clipPadIndex
         self.overlayPadIndex = overlayPadIndex
         self.shaderParams = shaderParams
+        self.modulationRoutes = modulationRoutes
     }
 }
 
@@ -171,6 +180,18 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
     public var midiMappings: [MIDIMapping]
     /// Which punch-in effect each Group C pad (0...11) triggers. Swappable in Settings.
     public var punchInPads: [PunchInFXKind]
+    /// Words for the TYPE FLASH punch-in, shown one per beat. Edited in Settings.
+    public var typeFlashWords: [String] = ShowPreset.defaultTypeFlashWords
+    /// Autopilot for punch-ins: on/off, how often, and which effects it may use.
+    public var autopilot = AutopilotSettings()
+    /// How scene recalls move to the new look.
+    public var sceneGlide: SceneGlide = .beat
+    /// Pad-to-note layout the default K.O. II mappings were written with. Presets saved before
+    /// the field existed used layout 1 (wrong pad order, transport keys on Group D) and are
+    /// migrated on load.
+    public var midiPadLayout: Int = ShowPreset.currentMIDIPadLayout
+    public static let currentMIDIPadLayout = 4
+    public static let defaultTypeFlashWords = ["crt", "louder", "again"]
 
     public init(
         id: UUID = UUID(),
@@ -205,58 +226,108 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
         return defaults[((pad % defaults.count) + defaults.count) % defaults.count]
     }
 
+    /// MIDI note a K.O. II pad sends, for a group's base note (A 36, B 48, C 60, D 72).
+    ///
+    /// CRT pad indices follow the key caps: 0...8 = keys 1...9, 9 = ".", 10 = "0", 11 = ENTER.
+    /// The K.O. II numbers its notes from the bottom row up instead: "." "0" ENTER = base + 0...2,
+    /// then 1 2 3 = base + 3...5, 4 5 6 = base + 6...8, 7 8 9 = base + 9...11 (measured on the
+    /// device, 02.12.2026).
+    public static func ko2Note(base: Int, padIndex: Int) -> UInt8 {
+        UInt8(base + (padIndex + 3) % 12)
+    }
+
     /// Generates the default Teenage Engineering EP-133 K.O. II 4-group mapping:
     /// - Group A (Notes 36-47): Base Video Clips (Latch)
     /// - Group B (Notes 48-59): Overlays & Procedural Layers (Toggle)
     /// - Group C (Notes 60-71): Momentary Punch-In FX (Hold + Velocity)
-    /// - Group D (Notes 72-83): Scenes & Transport Macros
+    /// - Group D (Notes 72-83): Scenes 1-12
     /// - FX Knobs (OS 2.5+): CC 12 -> Macro X, CC 13 -> Macro Y, CC 1 -> Crossfader
+    /// Pads are placed with `ko2Note(base:padIndex:)`, so pad index n is always the key cap
+    /// CRT shows for n.
     public static func defaultKO2Mappings() -> [MIDIMapping] {
-        var list: [MIDIMapping] = []
+        defaultKO2PadMappings(note: ko2Note) + defaultKO2CCMappings()
+    }
 
+    private static func defaultKO2PadMappings(note: (Int, Int) -> UInt8) -> [MIDIMapping] {
+        var list: [MIDIMapping] = []
         for i in 0..<12 {
-            list.append(MIDIMapping(
-                channel: nil,
-                kind: .noteOn,
-                number: UInt8(36 + i),
-                mode: .latch,
-                action: .triggerClipPad(i)
-            ))
+            list.append(MIDIMapping(kind: .noteOn, number: note(36, i), mode: .latch, action: .triggerClipPad(i)))
         }
         for i in 0..<12 {
-            list.append(MIDIMapping(
-                channel: nil,
-                kind: .noteOn,
-                number: UInt8(48 + i),
-                mode: .toggle,
-                action: .toggleOverlayPad(i)
-            ))
+            list.append(MIDIMapping(kind: .noteOn, number: note(48, i), mode: .toggle, action: .toggleOverlayPad(i)))
         }
         for pad in 0..<12 {
-            list.append(MIDIMapping(
-                channel: nil,
-                kind: .noteOn,
-                number: UInt8(60 + pad),
-                mode: .momentary,
-                action: .punchInPad(pad)
-            ))
+            list.append(MIDIMapping(kind: .noteOn, number: note(60, pad), mode: .momentary, action: .punchInPad(pad)))
         }
-        for i in 0..<8 {
-            list.append(MIDIMapping(
-                channel: nil,
-                kind: .noteOn,
-                number: UInt8(72 + i),
-                mode: .latch,
-                action: .recallScene(i)
-            ))
+        for i in 0..<12 {
+            if let action = groupDActionPads[i] {
+                list.append(MIDIMapping(kind: .noteOn, number: note(72, i), mode: .toggle, action: action))
+            } else {
+                list.append(MIDIMapping(kind: .noteOn, number: note(72, i), mode: .latch, action: .recallScene(i)))
+            }
         }
+        return list
+    }
 
-        // Utility transport pads on Group D (pads 8-11)
-        list.append(MIDIMapping(channel: nil, kind: .noteOn, number: 80, mode: .momentary, action: .tapTempo))
-        list.append(MIDIMapping(channel: nil, kind: .noteOn, number: 81, mode: .momentary, action: .nudgePhaseBackward))
-        list.append(MIDIMapping(channel: nil, kind: .noteOn, number: 82, mode: .momentary, action: .nudgePhaseForward))
-        list.append(MIDIMapping(channel: nil, kind: .noteOn, number: 83, mode: .toggle, action: .cycleMorphMode))
+    /// Group D keys that run a control instead of holding a scene: "." (pad 9) = autopilot,
+    /// "0" (pad 10) = clean. ENTER (pad 11) is reserved for a further control and stays a
+    /// scene until then.
+    public static let groupDActionPads: [Int: MIDIControlAction] = [9: .toggleAutopilot, 10: .cleanOutput]
 
+    /// Moves Group D control keys onto pads older layouts had as scenes (layout 3: autopilot
+    /// on "."; layout 4: clean on "0"). Only a mapping that still has its default (that scene
+    /// on that key's note) changes, and only if the control isn't mapped elsewhere already.
+    static func migrateGroupDActionPads(_ mappings: [MIDIMapping]) -> [MIDIMapping] {
+        var migrated = mappings
+        for (pad, action) in groupDActionPads {
+            let note = ko2Note(base: 72, padIndex: pad)
+            guard !migrated.contains(where: { $0.action == action }),
+                  let index = migrated.firstIndex(where: {
+                      $0.kind == .noteOn && $0.number == note && $0.action == .recallScene(pad)
+                  })
+            else { continue }
+            migrated[index].action = action
+            migrated[index].mode = .toggle
+        }
+        return migrated
+    }
+
+    /// Layout 1 mapped Group D keys 9 . 0 ENTER (notes 80-83) to tap tempo, phase nudge and
+    /// morph cycling. Since layout 2 all 12 Group D keys are scenes.
+    private static let legacyTransportPads: [(note: UInt8, action: MIDIControlAction)] = [
+        (80, .tapTempo), (81, .nudgePhaseBackward), (82, .nudgePhaseForward), (83, .cycleMorphMode),
+    ]
+
+    /// Moves default pad mappings saved with layout 1 (note = base + pad index, which put
+    /// key 7 on "." and so on) to the real K.O. II note order. Only mappings that still hold
+    /// their old default note change; MIDI-learned notes are left alone.
+    /// Default Group D transport mappings become scenes 9-12, unless that scene already has
+    /// a mapping of its own.
+    static func migrateLayout1PadMappings(_ mappings: [MIDIMapping]) -> [MIDIMapping] {
+        let legacy = defaultKO2PadMappings { base, pad in UInt8(base + pad) }
+        let current = defaultKO2PadMappings(note: ko2Note)
+        var noteFix: [MIDIControlAction: (old: UInt8, new: UInt8)] = [:]
+        for (o, n) in zip(legacy, current) { noteFix[o.action] = (o.number, n.number) }
+        let transportNotes = Set(legacyTransportPads.map(\.note))
+        let transportActions = legacyTransportPads.map(\.action)
+        var migrated: [MIDIMapping] = mappings.compactMap { map in
+            if map.kind == .noteOn, transportNotes.contains(map.number), transportActions.contains(map.action) {
+                return nil
+            }
+            guard map.kind == .noteOn, let fix = noteFix[map.action], map.number == fix.old else { return map }
+            var moved = map
+            moved.number = fix.new
+            return moved
+        }
+        for scene in 8..<12 where !migrated.contains(where: { $0.action == .recallScene(scene) }) {
+            migrated.append(MIDIMapping(kind: .noteOn, number: ko2Note(base: 72, padIndex: scene),
+                                        mode: .latch, action: .recallScene(scene)))
+        }
+        return migrated
+    }
+
+    private static func defaultKO2CCMappings() -> [MIDIMapping] {
+        var list: [MIDIMapping] = []
         // Continuous CCs (K.O. II OS 2.5+ FX knobs & mod wheel / learnable fader)
         list.append(MIDIMapping(channel: nil, kind: .controlChange, number: 12, mode: .latch, action: .macroX))
         list.append(MIDIMapping(channel: nil, kind: .controlChange, number: 13, mode: .latch, action: .macroY))
@@ -303,6 +374,17 @@ extension ShowPreset {
         modulationRoutes = read(.modulationRoutes, modulationRoutes)
         midiMappings = read(.midiMappings, midiMappings)
         punchInPads = read(.punchInPads, punchInPads)
+        typeFlashWords = read(.typeFlashWords, typeFlashWords)
+        autopilot = read(.autopilot, autopilot)
+        sceneGlide = read(.sceneGlide, sceneGlide)
+        midiPadLayout = read(.midiPadLayout, 1)
+        if midiPadLayout < 2 {
+            midiMappings = Self.migrateLayout1PadMappings(midiMappings)
+        }
+        if midiPadLayout < 4 {
+            midiMappings = Self.migrateGroupDActionPads(midiMappings)
+        }
+        midiPadLayout = Self.currentMIDIPadLayout
         if punchInPads.count != 12 {
             punchInPads = (0..<12).map { punchInFX(forPad: $0) }
         }

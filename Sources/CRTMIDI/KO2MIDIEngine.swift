@@ -160,7 +160,8 @@ public final class KO2MIDIEngine: @unchecked Sendable {
             connectedSources.remove(src)
         }
 
-        stateLock.withLock { $0.connectedDeviceNames = names }
+        let deviceNames = names
+        stateLock.withLock { $0.connectedDeviceNames = deviceNames }
     }
 
     private static func endpointDisplayName(_ endpoint: MIDIEndpointRef) -> String {

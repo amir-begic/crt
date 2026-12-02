@@ -158,6 +158,19 @@ enum FontFace {
         return .system(size: size, weight: bold ? .bold : .regular, design: .monospaced)
     }
 
+    /// Doto as a CoreText font at a given 'wght' (for rendering outside SwiftUI, e.g. the TYPE
+    /// FLASH word atlas). nil if the bundled face isn't available.
+    static func dotoCTFont(weight: Double, size: CGFloat = 100) -> CTFont? {
+        register()
+        let variations: [NSNumber: Double] = [fourCC("wght"): weight, fourCC("ROND"): dotoRoundness]
+        let descriptor = CTFontDescriptorCreateWithAttributes([
+            kCTFontFamilyNameAttribute: dotoFamily,
+            kCTFontVariationAttribute: variations
+        ] as CFDictionary)
+        let font = CTFontCreateWithFontDescriptor(descriptor, size, nil)
+        return (CTFontCopyFamilyName(font) as String) == dotoFamily ? font : nil
+    }
+
     /// Doto at a given 'wght' axis value (100...900).
     static func doto(_ size: CGFloat, weight: Double) -> Font {
         register()
