@@ -43,6 +43,33 @@ import Testing
         #expect(SceneGlide.cut.beats == 0 && SceneGlide.beat.beats == 1 && SceneGlide.bar.beats == 4)
     }
 
+    /// "Off" stores opacity 1, so turning a source on or off must fade from/to 0, not pop.
+    @Test func glideFadesTheSourceLayerInAndOut() {
+        let off = MasterShaderParams()                       // sourceKind .none, sourceOpacity 1
+        var on = MasterShaderParams()
+        on.sourceKind = .acidTunnel
+        on.sourceOpacity = 0.8
+        on.sourceBlendMode = .screen
+
+        let fadingIn = off.gliding(to: on, t: 0.5)
+        #expect(fadingIn.sourceKind == .acidTunnel && abs(fadingIn.sourceOpacity - 0.4) < 1e-6)
+
+        let fadingOut = on.gliding(to: off, t: 0.25)
+        #expect(fadingOut.sourceKind == .acidTunnel && fadingOut.sourceBlendMode == .screen)
+        #expect(abs(fadingOut.sourceOpacity - 0.6) < 1e-6)
+        #expect(on.gliding(to: off, t: 1) == off)
+    }
+
+    @Test func glideBlendsThePaletteColors() {
+        let from = MasterShaderParams()
+        var to = MasterShaderParams()
+        to.sourceColorA = PaletteColor(r: 0, g: 1, b: 0)
+        let half = from.gliding(to: to, t: 0.5)
+        #expect(abs(half.sourceColorA.g - (PaletteColor.plasmaOrange.g + 1) / 2) < 1e-6)
+        #expect(abs(half.sourceColorA.r - PaletteColor.plasmaOrange.r / 2) < 1e-6)
+        #expect(half.sourceColorB == .plasmaCyan)
+    }
+
     @Test func scenesSaveRoutesAndOldScenesStillLoad() throws {
         // A scene saved before scenes held routes.
         let old = try JSONDecoder().decode(SceneSnapshot.self, from: JSONEncoder().encode(
@@ -54,6 +81,9 @@ import Testing
         let round = try JSONDecoder().decode(SceneSnapshot.self, from: JSONEncoder().encode(saved))
         #expect(round.modulationRoutes == routes)
         #expect(round.summary() == "clip 7 · layer . · sparkle")
+        var withSource = saved
+        withSource.shaderParams.sourceKind = .meltField
+        #expect(withSource.summary() == "clip 7 · layer . · melt field · sparkle")
 
         let preset = try JSONDecoder().decode(ShowPreset.self, from: Data(#"{"name":"old"}"#.utf8))
         #expect(preset.sceneGlide == .beat)

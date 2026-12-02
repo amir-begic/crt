@@ -80,6 +80,26 @@ import Testing
         #expect(abs(blackout.masterDimmer) < 0.0001)
     }
 
+    @Test func sourceLayerDecodesFromOldPresetsAndRoundTrips() throws {
+        // A look saved before the source layer existed: no source keys at all.
+        let old = try JSONSerialization.data(withJSONObject: ["proceduralKind": 2, "proceduralOpacity": 0.5])
+        let decoded = try JSONDecoder().decode(MasterShaderParams.self, from: old)
+        #expect(decoded.sourceKind == .none && decoded.sourceOpacity == 1 && decoded.sourceBlendMode == .normal)
+        #expect(decoded.sourceColorRange == 1)
+        #expect(decoded.sourceColorA == .plasmaOrange && decoded.sourceColorB == .plasmaCyan)
+        #expect(decoded.proceduralKind == .bitcrush)
+
+        var layered = MasterShaderParams()
+        layered.sourceKind = .acidTunnel
+        layered.sourceOpacity = 0.7
+        layered.sourceBlendMode = .screen
+        layered.sourceColorRange = 0.3
+        layered.sourceColorA = PaletteColor(r: 0.1, g: 0.9, b: 0.2)
+        layered.proceduralKind = .bitcrush
+        let again = try JSONDecoder().decode(MasterShaderParams.self, from: JSONEncoder().encode(layered))
+        #expect(again == layered)
+    }
+
     @Test func punchInPressureBehaviours() {
         // Code: six whole-pixel sizes up to 16 (≈ 20 characters across at 1080p).
         #expect(PunchInFXKind.codeCellScale(pressure: 0) == 1)
@@ -193,6 +213,10 @@ import Testing
         busy.masterDimmer = 0.6
         busy.proceduralKind = .datamosh
         busy.proceduralOpacity = 1
+        busy.sourceKind = .meltField
+        busy.sourceBlendMode = .difference
+        busy.sourceColorRange = 0.2
+        busy.sourceColorB = PaletteColor(r: 1, g: 0, b: 1)
         busy.overlayOpacity = 0.9
         busy.feedbackDecay = 0.9
         busy.crtIntensity = 1
@@ -201,6 +225,8 @@ import Testing
         let clean = busy.cleaned()
         #expect(clean.crossfader == 1 && clean.morphMode == .lumaWipe && clean.masterDimmer == 0.6)
         #expect(clean.proceduralKind == .datamosh && clean.proceduralOpacity == 0)
+        #expect(clean.sourceKind == .meltField && clean.sourceBlendMode == .difference && clean.sourceOpacity == 0)
+        #expect(clean.sourceColorRange == 0.2 && clean.sourceColorB == PaletteColor(r: 1, g: 0, b: 1))
         #expect(clean.overlayOpacity == 0)
         let defaults = MasterShaderParams()
         #expect(clean.feedbackDecay == defaults.feedbackDecay && clean.crtIntensity == defaults.crtIntensity)

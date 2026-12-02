@@ -7,7 +7,7 @@ A native macOS live visual engine for DJ sets, built with **Swift, Metal, AVFoun
 - **Clips and overlays in ProRes:** imported videos (`.mov`, `.mp4`) are transcoded in the background to intra-frame **ProRes 422 LT/Proxy**, or **ProRes 4444** for overlays with alpha. Playback uses `AVPlayer` with IOSurface-backed frames wrapped into Metal textures without a copy. Each pad's first frame is decoded ahead of time, so a clip switch shows the new picture at once; motion follows a moment later, once the player is ready.
 - **Audio reactivity without loopback drivers:** captures Rekordbox through a macOS 14.2+ **CoreAudio process tap** (no BlackHole needed), falls back to the system mix while Rekordbox isn't running, or uses a hardware line-in. A `vDSP` analyzer computes 6-band energy, onsets and a breakdown → buildup → drop state.
 - **Beat sync:** by default follows the tempo of the music itself, with tap tempo, ×2 / ÷2 and phase nudge as overrides. **Ableton Link** is available as an alternative clock. **Pro DJ Link** (CDJ network beat packets) is experimental and untested (see the limits below).
-- **Metal render pipeline:** two video decks with transitions (crossfade, luma wipe, liquid melt, feedback smear), an alpha overlay layer, audio-reactive glitch generators (datamosh, bitcrush, pixel drip, sparkle, window cascade) and generative sources (plasma, moiré, acid tunnel, bad signal), feedback trails and a master FX stack (CRT, VHS, liquid warp, strobe, plus the punch-ins below). Compositing runs in 16-bit float linear light; the output is sRGB-encoded 8-bit.
+- **Metal render pipeline:** two video decks with transitions (crossfade, luma wipe, liquid melt, feedback smear), an alpha overlay layer, a generative source layer (plasma, moiré, acid tunnel, bad signal, melt field, corrupt gradient, liquid chrome; two pickable palette colors, default orange-red and cyan, and a color range control that narrows the palette down to a duotone), audio-reactive glitch generators that process it (datamosh, bitcrush, pixel drip, sparkle, window cascade), feedback trails and a master FX stack (CRT, VHS, liquid warp, strobe, plus the punch-ins below). Compositing runs in 16-bit float linear light; the output is sRGB-encoded 8-bit.
 - **Pad controller over MIDI:** four 12-pad groups (clips, overlays, momentary punch-in FX with velocity, scenes), **MIDI Learn** for any note or CC, a raw MIDI monitor, and a 3×4 pad mirror. The default mapping matches the K.O. II's pad layout; other controllers work through MIDI Learn.
 - **Live use:** a Control Deck window plus a clean fullscreen output on a second display (HDMI/projector) with hot-plug recovery, a **LIVE LOCK** mode (keeps the app from napping and blocks background transcoding), and `.crtset` show presets.
 
@@ -49,7 +49,7 @@ It loads a **Test Kit** preset with every pad filled:
 | **A** clips | 12 generated clips, each in its own colour and labelled with its group and key (`A 7`, `A .`, `A ent`), with a beat counter and moving stripes at 128 BPM |
 | **B** layers | 12 transparent overlays labelled `B 7` etc., with a ring pulsing on the beat |
 | **C** punch-ins | the default 12-effect layout |
-| **D** scenes | 12 scenes, each with a different clip, overlay (every other scene), glitch generator, morph mode and CRT strength |
+| **D** scenes | 12 scenes, each with a different clip, overlay (every other scene), source generator, glitch generator, morph mode and CRT strength |
 
 Your MIDI mappings and master look are kept; everything else in the current preset is replaced. Save it with **preset → save preset…** to keep it.
 
@@ -165,8 +165,8 @@ Some of the effects in more detail:
 
 Group D's keys (1–9 and ENTER on the K.O. II) hold **scenes**: a complete look you can recall in one hit.
 
-- **Save:** click an empty scene pad in the Control Deck. **Replace:** right-click a scene → **update with current look**. **Clear:** right-click → **clear scene**. A scene holds the clip, the overlay, the glitch generator and its amount, every FX and CRT setting, the morph mode and the audio modulation routes.
-- **Recall:** hit the pad. The scene's clip and overlay come back and the look fades across over a beat (right-click → **scene transition** to choose cut, 1 beat or 1 bar). Values glide; modes and generator kinds switch at the start.
+- **Save:** click an empty scene pad in the Control Deck. **Replace:** right-click a scene → **update with current look**. **Clear:** right-click → **clear scene**. A scene holds the clip, the overlay, the source layer and the glitch generator with their amounts, every FX and CRT setting, the morph mode and the audio modulation routes.
+- **Recall:** hit the pad. The scene's clip and overlay come back and the look fades across over a beat (right-click → **scene transition** to choose cut, 1 beat or 1 bar). Values glide; modes and generator kinds switch at the start, except that a source being turned on or off fades in or out.
 - **Stays as it is:** the master dimmer, the deck crossfader, the macro knobs and the auto switch. A scene never darkens or flashes the room, and never jumps away from where your knobs are.
 - The pad shows what the scene holds (e.g. `clip 7 · layer 3 · datamosh`), and the recalled scene stays lit.
 - The punch-in pad layout isn't part of a scene, so the same pad always plays the same effect.
@@ -198,7 +198,7 @@ When you're busy at the decks, **autopilot** plays the punch-ins for you, in tim
 When the picture gets messy mid-set, press **clean** (top bar, or **`0`** in group D on the K.O. II; right-click the key to bind another note or knob with MIDI Learn). In one press it:
 
 - drops every punch-in, held or played by autopilot,
-- turns the overlay off and fades the glitch generator out,
+- turns the overlay off and fades the source layer and glitch generator out,
 - resets the CRT, feedback and warp amounts to their calm defaults,
 - pauses autopilot for four bars.
 

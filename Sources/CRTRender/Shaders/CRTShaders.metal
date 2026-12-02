@@ -74,6 +74,16 @@ struct FrameUniforms {
     float typeFlashAmount;  // TYPE FLASH on/off
     float typeFlashSize;    // word width / screen width
     int   typeWordCount;    // slices in the word atlas (0 = none)
+    int   sourceKind;       // generative source layer (0 = off)
+    float sourceOpacity;
+    int   sourceBlendMode;
+    float sourceColorRange; // plasma palette: 1 = full sweep, 0 = duotone
+    float sourceColorAR;    // plasma palette accent A (sRGB)
+    float sourceColorAG;
+    float sourceColorAB;
+    float sourceColorBR;    // plasma palette accent B (sRGB)
+    float sourceColorBG;
+    float sourceColorBB;
 };
 
 struct VertexOut {
@@ -157,19 +167,257 @@ static inline float3 applyBlendMode(float3 base, float3 over, float alpha, int m
     return mix(base, blended, alpha);
 }
 
-// Fallback generative plasma so first launch looks alive before videos are dropped in
-static inline float3 fallbackPlasma(float2 uv, constant FrameUniforms& u) {
+static inline float3 srgbToLinear(float3 c) {
+    return select(c / 12.92, pow((c + 0.055) / 1.055, float3(2.4)), c > 0.04045);
+}
+
+/// Shared palette of the plasma family: maps a field value in [-1, 1] onto dark violet ->
+/// (accent A <-> accent B), the two colors chosen in the Control Deck (default orange-red and
+/// cyan). The accent pair cycles once per bar; energy and highs brighten them.
+/// `sourceColorRange` blends from the full palette (1) to a duotone (0): the field value mapped
+/// from near-black to one accent, so the structure keeps its contrast. The duotone uses accent A
+/// and accent B on alternate bars.
+static inline float3 paletteAccentA(constant FrameUniforms& u) {
+    return srgbToLinear(saturate(float3(u.sourceColorAR, u.sourceColorAG, u.sourceColorAB)));
+}
+
+static inline float3 paletteAccentB(constant FrameUniforms& u) {
+    return srgbToLinear(saturate(float3(u.sourceColorBR, u.sourceColorBG, u.sourceColorBB)));
+}
+
+/// The duotone's tint: accent A and accent B on alternate bars.
+static inline float3 paletteTint(constant FrameUniforms& u) {
+    return fmod(floor(u.beatPosition / 4.0), 2.0) < 1.0 ? paletteAccentA(u) : paletteAccentB(u);
+}
+
+/// Accent A / B narrowed by color range: at 0 both are the bar's tint. Every generator that draws
+/// its own colors (sources and glitches) uses these, so the whole picture follows the palette.
+static inline float3 rangedAccentA(constant FrameUniforms& u) {
+    return mix(paletteTint(u), paletteAccentA(u), saturate(u.sourceColorRange));
+}
+
+static inline float3 rangedAccentB(constant FrameUniforms& u) {
+    return mix(paletteTint(u), paletteAccentB(u), saturate(u.sourceColorRange));
+}
+
+/// Re-tints a color toward the duotone as color range drops (keeps its brightness), for
+/// effects like RGB splits that would otherwise pull the tint apart into other hues.
+static inline float3 rangedRetint(float3 c, constant FrameUniforms& u) {
+    float range = saturate(u.sourceColorRange);
+    float3 tint = paletteTint(u);
+    float3 mono = tint * (luminance(c) / max(luminance(tint), 1e-4));
+    return mix(mono, c, range);
+}
+
+static inline float3 plasmaPalette(float v, constant FrameUniforms& u) {
+    float3 accentA = paletteAccentA(u);
+    float3 accentB = paletteAccentB(u);
+    float3 colA = float3(0.06, 0.02, 0.12);
+    float3 colB = accentA * (0.45 + u.energy * 0.9);
+    float3 colC = accentB * (0.35 + u.high * 0.8);
+    float3 full = mix(colA, mix(colB, colC, 0.5 + 0.5 * sin(v * 3.14159 + u.barPhase * 6.2831)), 0.5 + 0.5 * v);
+    float range = saturate(u.sourceColorRange);
+    if (range > 0.999) {
+        return full;
+    }
+    float3 tint = paletteTint(u);
+    float k = 0.5 + 0.5 * v;
+    float3 mono = tint * mix(0.04, 0.5 + u.energy * 0.9, k * k);
+    return mix(mono, full, range);
+}
+
+/// Centered, aspect-corrected coordinates: y in [-1, 1].
+static inline float2 centeredCoords(float2 uv, constant FrameUniforms& u) {
     float2 p = uv * 2.0 - 1.0;
     p.x *= u.resolutionX / max(u.resolutionY, 1.0);
-    float t = u.beatPosition * 0.65;
+    return p;
+}
+
+// Generative plasma: shown on empty decks so first launch looks alive, and selectable as a generator.
+/// The plasma's field value in [-1, 1] (liquid chrome uses it as a height map).
+static inline float plasmaValue(float2 uv, constant FrameUniforms& u, float beat) {
+    float2 p = centeredCoords(uv, u);
+    float t = beat * 0.65;
     float v1 = sin(p.x * 3.0 + t + u.subBass * 2.0);
     float v2 = cos(p.y * 3.2 - t * 0.8 + u.kick * 2.4);
     float v3 = sin((p.x + p.y) * 2.5 + t * 1.1);
-    float v = (v1 + v2 + v3) * 0.333;
-    float3 colA = float3(0.06, 0.02, 0.12);
-    float3 colB = float3(0.95, 0.22, 0.08) * (0.45 + u.energy * 0.9);
-    float3 colC = float3(0.05, 0.72, 0.95) * (0.35 + u.high * 0.8);
-    return mix(colA, mix(colB, colC, 0.5 + 0.5 * sin(v * 3.14159 + u.barPhase * 6.2831)), 0.5 + 0.5 * v);
+    return (v1 + v2 + v3) * 0.333;
+}
+
+static inline float3 fallbackPlasma(float2 uv, constant FrameUniforms& u) {
+    return plasmaPalette(plasmaValue(uv, u, u.beatPosition), u);
+}
+
+// MARK: - Source Generators
+//
+// The plasma family: these draw their own image, all in the plasma palette. The selected one is
+// blended over the decks (`sourceBlendMode`, `sourceOpacity`) before the overlay and the glitch
+// generator, so glitches process it like any clip. Plasma (1) is `fallbackPlasma` above.
+
+// 2. Moiré: two drifting ring sources interfere; the product is posterized into hard bands whose
+//    count re-rolls every beat. Kicks push the rings outward, sub-bass tightens them.
+static inline float3 genMoire(float2 uv, constant FrameUniforms& u) {
+    float2 p = centeredCoords(uv, u);
+    float t = u.beatPosition;
+    float2 c1 = float2(sin(t * 0.31), cos(t * 0.27)) * 0.45;
+    float2 c2 = float2(cos(t * 0.23 + 1.7), sin(t * 0.37 + 0.4)) * 0.45;
+    float freq = 18.0 + u.subBass * 10.0;
+    float r1 = sin(length(p - c1) * freq - t * 2.0 - u.kick * 2.0);
+    float r2 = sin(length(p - c2) * freq * 1.07 + t * 1.6);
+    float steps = 3.0 + floor(hash12(float2(floor(t), 11.0)) * 4.0);   // 3..6 bands
+    float x = 0.5 + 0.5 * r1 * r2;
+    float q = min(floor(x * steps), steps - 1.0) / (steps - 1.0);
+    return plasmaPalette(q * 2.0 - 1.0, u);
+}
+
+// 3. Acid tunnel: a kaleidoscoped polar tunnel flying forward one ring per beat. The mirror count
+//    re-rolls every bar; kicks flash the ring edges, drops lurch the camera forward.
+static inline float3 genAcidTunnel(float2 uv, constant FrameUniforms& u) {
+    float2 p = centeredCoords(uv, u);
+    float t = u.beatPosition;
+    float r = max(length(p), 1e-3);
+    float segs = 3.0 + floor(hash12(float2(floor(t / 4.0), 13.0)) * 5.0);   // 3..7 mirrors
+    float seg = 6.2831853 / segs;
+    float a = abs(fmod(atan2(p.y, p.x) + 3.14159265 + t * 0.15, seg) - seg * 0.5);
+    float z = 0.6 / r + t + u.dropImpulse * 0.5;
+    float v = sin(z * 6.2831853) * 0.6 + sin(a * 8.0 + z * 2.0 + t * 0.5) * 0.4;
+    float3 col = plasmaPalette(v, u);
+    float ring = 1.0 - smoothstep(0.0, 0.06, fract(z));
+    col += ring * (0.2 + u.kickOnset * 1.5) * float3(1.0, 0.9, 1.0);
+    return col * smoothstep(0.02, 0.45, r);   // vanishing point fades to black
+}
+
+// 4. Bad signal: the plasma through a failing tape deck. Horizontal bands slip on 16ths (more on
+//    snares and drops), some beats roll vertically, RGB splits apart, dead bands blank out on hats.
+static inline float3 genBadSignal(float2 uv, constant FrameUniforms& u) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    float t = u.beatPosition;
+    float step16 = floor(t * 4.0);
+    float roll = hash12(float2(floor(t), 21.0)) > 0.8 ? fract(t) * 0.35 : 0.0;
+    float y = fract(uv.y + roll);
+    float band = floor(y * 24.0);
+    float slipChance = 0.2 + u.energy * 0.3 + u.snareOnset * 0.4;
+    float slip = step(hash12(float2(band, step16 + 5.0)), slipChance)
+               * (hash12(float2(band, step16)) - 0.5) * (0.06 + 0.3 * u.snareOnset + 0.4 * u.dropImpulse);
+    float2 q = float2(uv.x + slip, y);
+    float split = 0.004 + 0.02 * u.snareOnset + abs(slip) * 0.2;
+    float3 c = float3(
+        fallbackPlasma(q + float2(split, 0.0), u).r,
+        fallbackPlasma(q, u).g,
+        fallbackPlasma(q - float2(split, 0.0), u).b
+    );
+    c = rangedRetint(c, u);
+    float grain = hash12(floor(uv * res) + fract(u.time) * 113.0);
+    c += (grain - 0.5) * 0.08 * (1.0 + u.high);
+    float dead = step(0.97 - u.hiHatOnset * 0.06, hash12(float2(band * 3.1, step16)));
+    float deadLevel = hash12(float2(band, step16 + 2.0)) > 0.5 ? 1.0 : 0.0;
+    return max(mix(c, float3(deadLevel), dead * 0.85), 0.0);
+}
+
+static inline float fbm4(float2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+        v += a * valueNoise(p);
+        p = p * 2.03 + 17.1;
+        a *= 0.5;
+    }
+    return v;   // ~[0, 0.94], mean ~0.47
+}
+
+// 5. Melt field: the plasma palette pushed through a churning flow, like ink in water (two levels
+//    of domain warping). Kicks, energy and drops stir it hard; in quiet breakdowns it barely moves.
+static inline float3 genMeltField(float2 uv, constant FrameUniforms& u) {
+    float2 p = centeredCoords(uv, u) * 1.5;
+    float t = u.beatPosition * 0.25;
+    float stir = 0.4 + u.energy * 1.4 + u.kick * 1.2 + u.dropImpulse * 1.5;
+    float2 q = float2(fbm4(p + float2(0.0, t)), fbm4(p + float2(5.2, 1.3) - t * 0.7));
+    float2 r = float2(fbm4(p + q * stir + float2(1.7, 9.2) + t * 0.5),
+                      fbm4(p + q * stir + float2(8.3, 2.8) - t * 0.3));
+    float v = clamp((fbm4(p + r * stir) - 0.47) * 3.2, -1.0, 1.0);
+    float3 col = plasmaPalette(v, u);
+    // Bright filaments where the two warp layers disagree: the "ink" edges.
+    return col * (0.75 + 0.9 * saturate(length(r - q) * 2.0 - 0.3));
+}
+
+static inline float3 hsv2rgb(float3 c) {
+    float3 k = fract(c.x + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0;
+    return c.z * mix(float3(1.0), saturate(abs(k) - 1.0), c.y);
+}
+
+// 6. Corrupt gradient: a slow smooth gradient posterized into dithered bands, where some bands
+//    snap to wrong, oversaturated colors like a broken GIF palette. The wrong palette re-rolls each
+//    beat and flashes a fresh one on every snare; build-ups and energy corrupt more bands. Some
+//    scanline rows read the palette off by one.
+static inline float3 genCorruptGradient(float2 uv, constant FrameUniforms& u) {
+    float2 p = centeredCoords(uv, u);
+    float t = u.beatPosition;
+    float g = 0.5 + 0.5 * sin(p.x * 1.3 + p.y * 0.9 + t * 0.4) * cos(p.y * 1.1 - p.x * 0.4 - t * 0.27);
+    float levels = 6.0 + floor(hash12(float2(floor(t / 4.0), 51.0)) * 7.0);   // 6..12 per bar
+    float2 pix = floor(uv * float2(u.resolutionX, u.resolutionY) / 2.0);       // 2 px dither cells
+    g += (hash12(pix) - 0.5) / levels;
+    float idx = clamp(floor(g * levels), 0.0, levels - 1.0);
+
+    float row = floor(uv.y * u.resolutionY / 3.0);
+    if (hash12(float2(row, floor(t * 4.0))) < 0.04 + u.snareOnset * 0.1) {
+        idx = fmod(idx + 1.0, levels);   // misindexed scanline row
+    }
+
+    float seed = u.snareOnset > 0.3 ? floor(t * 4.0) + 97.0 : floor(t);
+    float corrupt = 0.25 + u.energy * 0.35 + u.buildupTension * 0.3 + u.dropImpulse * 0.3;
+    float bandV = (idx + 0.5) / levels * 2.0 - 1.0;
+    if (hash12(float2(idx, seed + 3.0)) < corrupt) {
+        // Wrong hues scatter around a per-seed anchor; color range narrows the scatter.
+        float hue = fract(hash12(float2(seed, 5.0)) + (hash12(float2(idx, seed)) - 0.5) * saturate(u.sourceColorRange));
+        float val = 0.55 + 0.45 * hash12(float2(idx, seed + 7.0));
+        float3 wild = srgbToLinear(hsv2rgb(float3(hue, 0.9, val)));
+        float3 tame = (hash12(float2(idx, seed + 9.0)) > 0.5 ? rangedAccentA(u) : rangedAccentB(u)) * val * 1.3;
+        return mix(tame, wild, saturate(u.sourceColorRange));
+    }
+    return plasmaPalette(bandV, u);
+}
+
+// 7. Liquid chrome: the plasma read as a height map and lit like molten metal. The surface
+//    reflects a dark/bright chrome horizon tinted by the palette; hi-hats sharpen and flare the
+//    specular highlights, sub-bass deepens the relief.
+static inline float3 genLiquidChrome(float2 uv, constant FrameUniforms& u) {
+    float t = u.beatPosition;
+    float e = 2.0 / max(u.resolutionY, 1.0);
+    float aspect = u.resolutionX / max(u.resolutionY, 1.0);
+    float dx = plasmaValue(uv + float2(e / aspect, 0.0), u, t) - plasmaValue(uv - float2(e / aspect, 0.0), u, t);
+    float dy = plasmaValue(uv + float2(0.0, e), u, t) - plasmaValue(uv - float2(0.0, e), u, t);
+    float relief = (0.035 + u.subBass * 0.03) / e;
+    float3 n = normalize(float3(-dx * relief, -dy * relief, 1.0));
+    float3 r = reflect(float3(0.0, 0.0, -1.0), n);
+    // Chrome horizon: dark below, palette-tinted sky above, with a hard bright band at the horizon.
+    float h = r.y + sin(r.x * 3.0 + t * 0.25) * 0.15;
+    float3 ground = mix(paletteTint(u) * 0.03, float3(0.03, 0.01, 0.05), saturate(u.sourceColorRange));
+    float3 sky = plasmaPalette(saturate(h * 2.0) * 2.0 - 1.0, u) * 1.2;
+    float3 env = mix(ground, sky, smoothstep(-0.05, 0.05, h));
+    env += float3(1.0) * exp(-abs(h) * 30.0) * 0.8;
+    float3 light = normalize(float3(-0.4, -0.6, 0.7));
+    float sharp = mix(40.0, 160.0, saturate(u.hiHatOnset + u.high * 0.5));
+    float spec = pow(max(dot(r, light), 0.0), sharp) * (1.5 + u.hiHatOnset * 4.0);
+    return env * 0.85 + spec;
+}
+
+/// Blends the selected source generator over `col` (no-op when the source layer is off).
+static inline float3 applySource(float3 col, float2 uv, constant FrameUniforms& u) {
+    if (u.sourceKind == 0 || u.sourceOpacity <= 0.001) {
+        return col;
+    }
+    float3 src;
+    switch (u.sourceKind) {
+        case 1: src = fallbackPlasma(uv, u); break;
+        case 2: src = genMoire(uv, u); break;
+        case 3: src = genAcidTunnel(uv, u); break;
+        case 4: src = genBadSignal(uv, u); break;
+        case 5: src = genMeltField(uv, u); break;
+        case 6: src = genCorruptGradient(uv, u); break;
+        case 7: src = genLiquidChrome(uv, u); break;
+        default: return col;
+    }
+    return applyBlendMode(col, src, u.sourceOpacity, u.sourceBlendMode);
 }
 
 // MARK: - Glitch Generators
@@ -184,18 +432,15 @@ static inline float2 hash22(float2 p) {
     return fract((p3.xx + p3.yz) * p3.zy);
 }
 
-static inline float3 srgbToLinear(float3 c) {
-    return select(c / 12.92, pow((c + 0.055) / 1.055, float3(2.4)), c > 0.04045);
-}
-
-/// The two decks mixed by the crossfader (morph modes ignored), or the fallback plasma.
+/// The two decks mixed by the crossfader (morph modes ignored), or the fallback plasma, with the
+/// source layer on top, so glitches that resample the scene also process the source.
 static inline float3 sampleScene(
     float2 uv, constant FrameUniforms& u,
     texture2d<float> deckA, texture2d<float> deckB, sampler s
 ) {
     float3 a = u.hasDeckA != 0 ? deckA.sample(s, uv).rgb : fallbackPlasma(uv, u);
     float3 b = u.hasDeckB != 0 ? deckB.sample(s, uv).rgb : fallbackPlasma(uv + float2(0.15, -0.1), u);
-    return mix(a, b, smoothstep(0.0, 1.0, saturate(u.crossfader)));
+    return applySource(mix(a, b, smoothstep(0.0, 1.0, saturate(u.crossfader))), uv, u);
 }
 
 // 1. Datamosh: blocks keep dragging the previous frame along a motion vector, like P-frames applied
@@ -232,7 +477,7 @@ static inline float bayer4(float2 cell) {
     return (float(m[y * 4 + x]) + 0.5) / 16.0;
 }
 
-// 2. Bitcrush: chunky pixels, ordered dither, gradient-mapped onto a five-color hyperpop palette
+// 2. Bitcrush: chunky pixels, ordered dither, gradient-mapped onto a five-color palette (near-black, the two palette accents, pale accent A, white)
 //    that rotates every bar. Pixel size jumps on the beat; snares tear horizontal strips.
 static inline float3 genBitcrush(
     float2 uv, constant FrameUniforms& u,
@@ -259,19 +504,22 @@ static inline float3 genBitcrush(
 
     // Perceptual luminance + dither -> palette index.
     float l = pow(saturate(luminance(c)), 1.0 / 2.2) + (bayer4(cell) - 0.5) * 0.25;
+    // Near-black, the two palette accents, a pale accent A, white (linear).
+    float3 a = rangedAccentA(u);
+    float3 b = rangedAccentB(u);
     const float3 palette[5] = {
-        float3(0.043, 0.016, 0.094),  // #0B0418 near-black violet
-        float3(1.000, 0.122, 0.557),  // #FF1F8E hot pink
-        float3(0.094, 0.906, 1.000),  // #18E7FF cyan
-        float3(0.776, 1.000, 0.102),  // #C6FF1A acid lime
-        float3(1.000, 1.000, 1.000)   // white
+        mix(paletteTint(u) * 0.01, srgbToLinear(float3(0.043, 0.016, 0.094)), saturate(u.sourceColorRange)),
+        a,
+        b,
+        mix(a, float3(1.0), 0.5),
+        float3(1.0)
     };
     int idx = clamp(int(saturate(l) * 4.999), 0, 4);
     // Rotate the three accent colors every bar; keep black and white anchored.
     if (idx >= 1 && idx <= 3) {
         idx = 1 + (idx - 1 + int(floor(u.beatPosition / 4.0))) % 3;
     }
-    return srgbToLinear(palette[idx]);
+    return palette[idx];
 }
 
 // 3. Pixel drip: bright pixels smear into streaks like a pixel sort. Streak length per column comes
@@ -324,8 +572,8 @@ static inline float3 genSparkle(float2 uv, float3 baseCol, constant FrameUniform
     float aspect = u.resolutionX / max(u.resolutionY, 1.0);
     float2 p = float2(uv.x * aspect, uv.y);
     float3 add = float3(0.0);
-    const float3 pink = float3(1.0, 0.122, 0.557);
-    const float3 cyan = float3(0.094, 0.906, 1.0);
+    const float3 pink = rangedAccentA(u);   // palette accents (were fixed hot pink / cyan)
+    const float3 cyan = rangedAccentB(u);
 
     for (int layer = 0; layer < 2; layer++) {
         bool big = layer == 1;
@@ -373,8 +621,8 @@ static inline float3 genWindowCascade(
     }
     float2 size = float2(0.44, 0.44);
     float2 onePx = 1.0 / (size * res);
-    const float3 pink = float3(1.0, 0.122, 0.557);
-    const float3 cyan = float3(0.094, 0.906, 1.0);
+    const float3 pink = rangedAccentA(u);   // palette accents (were fixed hot pink / cyan)
+    const float3 cyan = rangedAccentB(u);
 
     float3 col = baseCol;
     for (int k = 0; k < 12; k++) {
@@ -463,6 +711,9 @@ fragment float4 composite_decks_fragment(
             baseCol = mix(mix(colA, colB, smoothstep(0.15, 0.85, t)), smear * 1.15, midArc * 0.65);
         }
     }
+
+    // Layer 1B: Generative source layer (plasma family)
+    baseCol = applySource(baseCol, uv, u);
 
     // Layer 2A: ProRes 4444 Alpha Video / Image Overlay
     if (u.hasOverlay != 0 && u.overlayOpacity > 0.001) {
