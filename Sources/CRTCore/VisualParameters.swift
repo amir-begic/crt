@@ -119,6 +119,7 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
     case code                 = 12  // ASCII art approximation of the image
     case glyph                = 4   // glitchy glyph field (was the first "code" effect; before that kaleidoscope)
     case segment              = 16  // the image as K.O. II-style 14-segment display characters
+    case xray                 = 17  // black-and-white negative with etched texture and diagonal smears
     case hueFlip              = 8   // was invertFlash
     case beatStrobe           = 3
     case beatStutterEighth    = 5
@@ -137,6 +138,7 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
         case .glyph:                return "GLYPH"
         case .code:                 return "CODE"
         case .segment:              return "SEGMENT"
+        case .xray:                 return "X-RAY"
         case .beatStutterEighth:    return "1/8 STUT"
         case .beatStutterSixteenth: return "1/16 STUT"
         case .chromaticSplit:       return "RGB SPLT"
@@ -160,6 +162,7 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
         case .glyph:                return "Glyph field"
         case .code:                 return "Code (ASCII art)"
         case .segment:              return "Segment display"
+        case .xray:                 return "X-ray"
         case .beatStutterEighth:    return "Stutter 1/8"
         case .beatStutterSixteenth: return "Stutter 1/16"
         case .chromaticSplit:       return "RGB split"
@@ -183,6 +186,7 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
         case .glyph:                return "Glitchy glyph field, rows slip on the beat"
         case .code:                 return "The image redrawn as shape-matched ASCII art"
         case .segment:              return "The image as a wall of 14-segment display characters, unlit segments ghosted"
+        case .xray:                 return "Bright black-and-white negative, etched texture, diagonal smears that stretch on kicks"
         case .beatStutterEighth:    return "Clips loop 1/8-note slices"
         case .beatStutterSixteenth: return "Clips loop 1/16-note slices"
         case .chromaticSplit:       return "Wide red/blue channel split"
@@ -202,6 +206,7 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
         case .code:                 return "pressure → character size"
         case .glyph:                return "pressure → glyph size"
         case .segment:              return "pressure → character size"
+        case .xray:                 return "pressure → smear length"
         case .beatStutterEighth:    return "pressure → slice 1/8 → 1/16"
         case .beatStutterSixteenth: return "pressure → slice 1/16 → 1/32"
         case .crtOverdrive:         return "pressure → scanlines, curve, bloom"
@@ -266,6 +271,11 @@ public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
     /// about 160, 80, 53, 32 or 20 characters across.
     public static let segmentCellScales: [Float] = [1, 2, 3, 5, 8]
     public static func segmentCellScale(pressure: Float) -> Float { stepLightFinest(pressure, segmentCellScales) }
+
+    /// X-RAY smear length as a fraction of the screen height: a light press barely smears.
+    public static func xraySmear(pressure: Float) -> Float {
+        0.008 + 0.07 * min(max(pressure, 0), 1)
+    }
 
     /// Stutter slice length in beats for a pad pressure: a hard press halves it.
     public func stutterDivision(pressure: Float) -> Double? {
@@ -386,6 +396,8 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
     public var glyphCellScale: Float = 2.0       // GLYPH glyph pixel size at 1080p (1 ... 8)
     public var segmentAmount: Float = 0.0        // SEGMENT punch-in: 0 = off, 1 = full segment display
     public var segmentCellScale: Float = 2.0     // SEGMENT cell size at 1080p (1 = 12×20 px ... 8)
+    public var xrayAmount: Float = 0.0           // X-RAY punch-in: 0 = off, 1 = full negative
+    public var xraySmear: Float = 0.0            // X-RAY smear length, fraction of the screen height
     public var tileCount: Float = 1.0            // TILE copies per side (1 = off)
     public var slitScanDepth: Float = 0.0        // SLIT-SCAN bottom-row delay in frames (0 = off)
     public var typeFlashAmount: Float = 0.0      // TYPE FLASH on/off
@@ -478,6 +490,9 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
                 // Pressure sets glyph size, like Code.
                 out.glyphAmount = 1.0
                 out.glyphCellScale = PunchInFXKind.glyphCellScale(pressure: v)
+            case .xray:
+                out.xrayAmount = 1.0
+                out.xraySmear = PunchInFXKind.xraySmear(pressure: v)
             case .segment:
                 out.segmentAmount = 1.0
                 out.segmentCellScale = PunchInFXKind.segmentCellScale(pressure: v)
@@ -526,6 +541,7 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
         out.codeAmount = clamp(out.codeAmount, 0, 1)
         out.glyphAmount = clamp(out.glyphAmount, 0, 1)
         out.segmentAmount = clamp(out.segmentAmount, 0, 1)
+        out.xrayAmount = clamp(out.xrayAmount, 0, 1)
         out.zoomPunch = clamp(out.zoomPunch, 0, 0.5)
         out.masterDimmer = clamp(out.masterDimmer, 0, 1)
 
@@ -619,6 +635,8 @@ extension MasterShaderParams {
         glyphCellScale = read(.glyphCellScale, glyphCellScale)
         segmentAmount = read(.segmentAmount, segmentAmount)
         segmentCellScale = read(.segmentCellScale, segmentCellScale)
+        xrayAmount = read(.xrayAmount, xrayAmount)
+        xraySmear = read(.xraySmear, xraySmear)
         tileCount = read(.tileCount, tileCount)
         slitScanDepth = read(.slitScanDepth, slitScanDepth)
         typeFlashAmount = read(.typeFlashAmount, typeFlashAmount)

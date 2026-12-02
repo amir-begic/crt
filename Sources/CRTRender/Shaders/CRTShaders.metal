@@ -87,6 +87,8 @@ struct FrameUniforms {
     float typeFlashUnderText; // 1 = TYPE FLASH drawn into the scene, under GLYPH/CODE/SEGMENT
     float segmentAmount;      // SEGMENT punch-in: 0 = off, 1 = full segment display
     float segmentCellScale;   // SEGMENT cell size at 1080p (1 = 12x20 px)
+    float xrayAmount;         // X-RAY punch-in: 0 = off, 1 = full negative
+    float xraySmear;          // X-RAY smear length, fraction of the screen height
 };
 
 struct VertexOut {
@@ -964,6 +966,49 @@ static inline float3 asciiCode(
 }
 
 
+// MARK: - X-RAY punch-in
+
+// A bright black-and-white negative: texture sharpened so surfaces look etched, then smeared
+// along a diagonal (longer on kicks and drops) and inverted with the tones pushed towards white,
+// like a scanned photo negative with motion streaks.
+static inline float3 xrayNegative(float2 uv, constant FrameUniforms& u, texture2d<float> sceneTex, sampler s) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    float aspect = res.x / max(res.y, 1.0);
+    float l = pow(saturate(luminance(sceneTex.sample(s, uv).rgb)), 1.0 / 2.2);
+
+    // Etched texture: unsharp mask against a small blur.
+    float2 px = 2.5 / res;
+    float blur = 0.0;
+    blur += pow(saturate(luminance(sceneTex.sample(s, uv + float2( px.x, 0.0)).rgb)), 1.0 / 2.2);
+    blur += pow(saturate(luminance(sceneTex.sample(s, uv + float2(-px.x, 0.0)).rgb)), 1.0 / 2.2);
+    blur += pow(saturate(luminance(sceneTex.sample(s, uv + float2(0.0,  px.y)).rgb)), 1.0 / 2.2);
+    blur += pow(saturate(luminance(sceneTex.sample(s, uv + float2(0.0, -px.y)).rgb)), 1.0 / 2.2);
+    blur *= 0.25;
+    float etched = saturate(l + (l - blur) * 2.2);
+
+    // Diagonal smear (down-right), trailing the brightest of what it passes over.
+    float len = u.xraySmear * (1.0 + u.kickOnset * 0.8 + u.dropImpulse * 1.2);
+    float2 dir = normalize(float2(1.0, 0.75)) * float2(1.0 / aspect, 1.0) * len;
+    float jitter = hash12(floor(uv * res / float2(1.0, 3.0)));   // streaky, not smooth
+    float smear = 0.0;
+    float smearMax = 0.0;
+    for (int i = 1; i <= 8; i++) {
+        float t = (float(i) - jitter) / 8.0;
+        float v = pow(saturate(luminance(sceneTex.sample(s, uv - dir * t).rgb)), 1.0 / 2.2);
+        smear += v;
+        smearMax = max(smearMax, v * (1.0 - t * 0.6));
+    }
+    smear /= 8.0;
+    float v = mix(etched, max(etched, smearMax), 0.45);
+    v = mix(v, smear, 0.2);
+
+    // Negative, pushed high-key: darks become white, brights become mid grey to black.
+    float n = 1.0 - v;
+    n = pow(saturate(n), 0.65);
+    n = saturate((n - 0.08) * 1.12);
+    return srgbToLinear(float3(n));
+}
+
 // MARK: - SEGMENT punch-in: 14-segment display
 
 // Distance (in character units) to a display segment from a to b with half-thickness t: a bar
@@ -1217,6 +1262,11 @@ fragment float4 master_fx_fragment(
         blur *= 0.25;
         float3 bright = max(blur - float3(0.42), float3(0.0));
         col += bright * u.bloomAmount * 0.85;
+    }
+
+    // 7a. X-RAY: bright black-and-white negative (under the text punch-ins, like the warps).
+    if (u.xrayAmount > 0.001) {
+        col = mix(col, xrayNegative(uv, u, sceneTex, linSamp), u.xrayAmount);
     }
 
     // 7b. Text punch-ins, before CRT so scanlines land on them.
