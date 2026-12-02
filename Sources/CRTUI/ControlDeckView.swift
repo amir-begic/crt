@@ -666,8 +666,15 @@ public struct ControlDeckView: View {
         }
         .buttonStyle(KeyButtonStyle(isLit: settings.enabled, minWidth: 92))
         .fixedSize()
-        .help("Autopilot: fire punch-in FX automatically to the music. Right-click for amount and MIDI Learn. K.O. II: group D \".\"")
+        .help("Autopilot: plays punch-in FX to the music, changes clips every phrase and recalls scenes on drops. Right-click to choose what it plays, the amount and MIDI Learn. K.O. II: group D \".\"")
         .contextMenu { autopilotMenu }
+    }
+
+    private func autopilotBinding(_ key: WritableKeyPath<AutopilotSettings, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { engine.preset.autopilot[keyPath: key] },
+            set: { on in engine.commitPresetEdit { $0.autopilot[keyPath: key] = on } }
+        )
     }
 
     /// Drops every FX back to a clean picture; flashes when it fires.
@@ -685,6 +692,23 @@ public struct ControlDeckView: View {
 
     @ViewBuilder
     private var autopilotMenu: some View {
+        Toggle("punch-ins", isOn: autopilotBinding(\.punchIns))
+        Toggle("clips (group A)", isOn: autopilotBinding(\.clips))
+        Toggle("scenes on drops (group D)", isOn: autopilotBinding(\.scenes))
+        Menu("clips every") {
+            ForEach(AutopilotSettings.clipPhraseChoices, id: \.self) { bars in
+                Button {
+                    engine.commitPresetEdit { $0.autopilot.clipEveryBars = bars }
+                } label: {
+                    if bars == engine.preset.autopilot.clipEveryBars {
+                        Label("\(bars) bars", systemImage: "checkmark")
+                    } else {
+                        Text("\(bars) bars")
+                    }
+                }
+            }
+        }
+        Divider()
         Menu("amount") {
             ForEach(AutopilotAmount.allCases, id: \.self) { amount in
                 Button {

@@ -190,6 +190,11 @@ When you're busy at the decks, **autopilot** plays the punch-ins for you, in tim
   Hits are shorter on the busy amounts, so they still read as separate hits.
 - **Uses your pads:** it picks from the effects on the group C pads, never the same one twice in a row. Untick **autopilot may use** for an effect in **Settings (⌘,)** to leave it out. Strobe and Blackout are left out by default.
 - **You stay in charge:** hitting a punch-in yourself pauses autopilot for four bars.
+- **Clips and scenes:** autopilot also changes the picture itself, on beat 1 of a bar:
+  - **Clips (group A):** a new clip every phrase (16 bars; 8 or 32 under **right-click → clips every**), never during a buildup. It uses every loaded clip once before any repeats.
+  - **Scenes (group D):** a saved scene on big moments: when a drop lands, or when the groove comes back after a breakdown of 4 bars or more. At most one scene every 16 bars. With no scenes saved, it only changes clips.
+  - Changing a clip or recalling a scene yourself pauses clip and scene autopilot for a phrase.
+  - Turn **punch-ins**, **clips** and **scenes** on or off separately with right-click on the key. For example, play the clips yourself and let autopilot do the FX.
 - **Visible:** while it's on, the key is lit, the preview gets an orange border (also the pop-out preview over fullscreen DJ software) and the pads light up as it plays them.
 - It needs music: with no audio signal it stays quiet. Settings are saved with the show preset.
 
