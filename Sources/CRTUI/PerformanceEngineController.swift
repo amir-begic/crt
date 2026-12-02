@@ -359,6 +359,10 @@ public final class PerformanceEngineController: ObservableObject {
         panel.showsAutopilotBorder = preset.autopilot.enabled
         previewPanel = panel
         renderEngine.attachPreviewLayer(panel.surface.metalLayer)
+        let layer = panel.surface.metalLayer
+        panel.surface.onVisibilityChange = { [renderEngine] visible in
+            renderEngine.setPreviewLayerVisible(layer, visible)
+        }
         previewPanelCloseObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: panel, queue: .main
         ) { [weak self] _ in

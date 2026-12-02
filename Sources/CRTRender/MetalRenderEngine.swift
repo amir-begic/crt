@@ -133,6 +133,46 @@ public final class MetalSurfaceView: NSView {
         metalLayer
     }
 
+    /// Called on the main thread when the view's window starts or stops being visible
+    /// (minimised, fully covered, on another Space). Also called once when the view moves
+    /// into a window.
+    public var onVisibilityChange: ((Bool) -> Void)?
+    private var windowObservers: [NSObjectProtocol] = []
+
+    /// Whether any part of the view's window is on screen. (Occlusion already covers a
+    /// minimised window; `isMiniaturized` is still true while it un-minimises, so it isn't used.)
+    public var isShownOnScreen: Bool {
+        guard let window, !isHiddenOrHasHiddenAncestor else { return false }
+        return window.occlusionState.contains(.visible)
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        windowObservers = []
+        if let window {
+            let names: [Notification.Name] = [
+                NSWindow.didChangeOcclusionStateNotification,
+                NSWindow.didMiniaturizeNotification,
+                NSWindow.didDeminiaturizeNotification
+            ]
+            windowObservers = names.map { name in
+                NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.reportVisibility() }
+                }
+            }
+        }
+        reportVisibility()
+    }
+
+    private func reportVisibility() {
+        onVisibilityChange?(isShownOnScreen)
+    }
+
+    deinit {
+        windowObservers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
     public override var wantsUpdateLayer: Bool { true }
 
     @available(*, unavailable)
@@ -301,13 +341,34 @@ public final class MetalRenderEngine: @unchecked Sendable {
 
     public func attachPreviewLayer(_ layer: CAMetalLayer?) {
         layerLock.withLockUnchecked { $0.preview = layer }
+        previewFlight.withLock { $0 = PreviewFlight() }
     }
 
     /// Detaches `layer` only if it is still the preview target. The preview moves between the
     /// Control Deck and the pop-out window, and the view being torn down must not detach the
     /// layer that has just taken over.
     public func detachPreviewLayer(_ layer: CAMetalLayer) {
-        layerLock.withLockUnchecked { if $0.preview === layer { $0.preview = nil } }
+        let detached = layerLock.withLockUnchecked { state -> Bool in
+            guard state.preview === layer else { return false }
+            state.preview = nil
+            return true
+        }
+        if detached { previewFlight.withLock { $0 = PreviewFlight() } }
+    }
+
+    /// Preview layers whose window can't be seen. macOS doesn't show their frames, so their
+    /// drawables never come back and `nextDrawable()` would block the render thread (and with
+    /// it the next HDMI frame). The preview isn't drawn at all while its layer is in here.
+    private let hiddenPreviewLayers = OSAllocatedUnfairLock(initialState: Set<ObjectIdentifier>())
+
+    /// Tells the engine whether `layer`'s window is visible. Call from the preview view.
+    public func setPreviewLayerVisible(_ layer: CAMetalLayer, _ visible: Bool) {
+        let id = ObjectIdentifier(layer)
+        let changed = hiddenPreviewLayers.withLock { hidden -> Bool in
+            visible ? hidden.remove(id) != nil : hidden.insert(id).inserted
+        }
+        // Drawables handed out before it was hidden may never be reported as shown.
+        if changed && visible { previewFlight.withLock { $0 = PreviewFlight() } }
     }
 
     /// The current preview target (tests only).
@@ -531,16 +592,6 @@ public final class MetalRenderEngine: @unchecked Sendable {
             cmdBuffer.present(drawable)
         }
 
-        if let previewLayer = targets.preview, let drawable = previewLayer.nextDrawable() {
-            if let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: drawable.texture) {
-                enc.setRenderPipelineState(blitPipeline)
-                enc.setFragmentTexture(masterOutputTexture, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                enc.endEncoding()
-            }
-            cmdBuffer.present(drawable)
-        }
-
         // Keep CVMetalTexture wrappers alive until GPU completes command buffer
         let retainedCV = [cvTexA, cvTexB, cvTexOv]
         let fpsSnapshot = smoothedFPS
@@ -559,9 +610,86 @@ public final class MetalRenderEngine: @unchecked Sendable {
         }
         cmdBuffer.commit()
 
+        // Preview last, in its own command buffer: the HDMI frame above is already committed,
+        // so a preview that can't get a drawable (window covered, minimised, slow compositor)
+        // can never delay the output that matters at a gig.
+        if let previewLayer = targets.preview,
+           case let previewID = ObjectIdentifier(previewLayer),
+           !hiddenPreviewLayers.withLock({ $0.contains(previewID) }) {
+            presentPreview(on: previewLayer, hdmiAttached: targets.hdmi != nil)
+        }
+
         if let cache = textureCache {
             CVMetalTextureCacheFlush(cache, 0)
         }
+    }
+
+    // MARK: - Best-effort preview
+
+    /// Preview drawables handed out but not yet shown on screen, and when one last was shown.
+    private struct PreviewFlight {
+        var inFlight = 0
+        var lastShown: CFTimeInterval = 0
+        var frame = 0
+    }
+    private let previewFlight = OSAllocatedUnfairLock(initialState: PreviewFlight())
+    /// Frames the preview skipped because all its drawables were busy (for diagnostics/tests).
+    public private(set) var previewFramesSkipped = 0
+    /// Frames the preview was drawn (for diagnostics/tests).
+    public private(set) var previewFramesDrawn = 0
+
+    /// Whether to draw the preview this frame: half rate while HDMI is attached (the preview is
+    /// only a monitor), and never when all its drawables are still waiting to be shown, because
+    /// that is exactly when `nextDrawable()` would block the render thread. After 0.5 s without
+    /// any shown drawable it tries again, so a lost callback can't freeze the preview for good.
+    static func shouldDrawPreview(inFlight: Int, maxDrawables: Int, sinceLastShown: CFTimeInterval,
+                                  frame: Int, hdmiAttached: Bool) -> Bool {
+        if hdmiAttached && frame % 2 == 1 { return false }
+        if inFlight >= maxDrawables && sinceLastShown < 0.5 { return false }
+        return true
+    }
+
+    private func presentPreview(on layer: CAMetalLayer, hdmiAttached: Bool) {
+        // Before the preview has a size there's nothing to draw into (and asking logs
+        // "nextDrawable returning nil because allocation failed").
+        guard layer.drawableSize.width >= 1, layer.drawableSize.height >= 1 else { return }
+        let now = CACurrentMediaTime()
+        let maxDrawables = layer.maximumDrawableCount
+        let draw = previewFlight.withLock { f -> Bool in
+            f.frame += 1
+            let ok = Self.shouldDrawPreview(
+                inFlight: f.inFlight, maxDrawables: maxDrawables,
+                sinceLastShown: now - f.lastShown, frame: f.frame, hdmiAttached: hdmiAttached
+            )
+            if ok {
+                if f.inFlight >= maxDrawables { f.inFlight = 0 }   // recovered after a stall
+                f.inFlight += 1
+            }
+            return ok
+        }
+        guard draw else {
+            previewFramesSkipped += 1
+            return
+        }
+        guard let drawable = layer.nextDrawable(), let cmd = commandQueue.makeCommandBuffer() else {
+            previewFlight.withLock { $0.inFlight = max(0, $0.inFlight - 1) }
+            return
+        }
+        drawable.addPresentedHandler { [weak self] _ in
+            self?.previewFlight.withLock { f in
+                f.inFlight = max(0, f.inFlight - 1)
+                f.lastShown = CACurrentMediaTime()
+            }
+        }
+        if let enc = makeFullscreenEncoder(cmdBuffer: cmd, target: drawable.texture) {
+            enc.setRenderPipelineState(blitPipeline)
+            enc.setFragmentTexture(masterOutputTexture, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+        cmd.present(drawable)
+        cmd.commit()
+        previewFramesDrawn += 1
     }
 
     // MARK: - Private Metal Helpers
