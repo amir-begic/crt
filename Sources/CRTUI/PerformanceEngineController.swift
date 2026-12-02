@@ -72,6 +72,8 @@ public final class PerformanceEngineController: ObservableObject {
         var activeClipPad: Int? = nil
         var activeOverlayPad: Int? = nil
         var speedMultiplier: Double = 1.0
+        /// Plays punch-ins by itself when `preset.autopilot.enabled`; stepped every frame.
+        var autopilot = Autopilot()
     }
 
     private final class RenderScratchBox: @unchecked Sendable {
@@ -196,6 +198,8 @@ public final class PerformanceEngineController: ObservableObject {
             appliedTypeFlashWords = incoming.typeFlashWords
             renderEngine.setTypeFlashWords(incoming.typeFlashWords, font: FontFace.dotoCTFont(weight: 900))
         }
+        // The pop-out preview shows an orange border while autopilot is on.
+        previewPanel?.showsAutopilotBorder = incoming.autopilot.enabled
     }
 
     /// Words currently in the renderer's TYPE FLASH atlas (rebuilt only when they change).
@@ -266,6 +270,27 @@ public final class PerformanceEngineController: ObservableObject {
         startDisplayLink(displayID: displayID)
     }
 
+    // MARK: - Autopilot
+
+    public func toggleAutopilot() {
+        setAutopilotEnabled(!preset.autopilot.enabled)
+    }
+
+    public func setAutopilotEnabled(_ on: Bool) {
+        commitPresetEdit { $0.autopilot.enabled = on }
+    }
+
+    public func setAutopilotAmount(_ amount: AutopilotAmount) {
+        commitPresetEdit { $0.autopilot.amount = amount }
+    }
+
+    /// Whether autopilot may fire `fx` (Settings).
+    public func setAutopilot(_ fx: PunchInFXKind, allowed: Bool) {
+        commitPresetEdit { preset in
+            if allowed { preset.autopilot.excluded.remove(fx) } else { preset.autopilot.excluded.insert(fx) }
+        }
+    }
+
     // MARK: - Preview pop-out
 
     public func togglePreviewPopout() {
@@ -279,6 +304,7 @@ public final class PerformanceEngineController: ObservableObject {
             return
         }
         let panel = PreviewPopoutPanel(device: renderEngine.device)
+        panel.showsAutopilotBorder = preset.autopilot.enabled
         previewPanel = panel
         renderEngine.attachPreviewLayer(panel.surface.metalLayer)
         previewPanelCloseObserver = NotificationCenter.default.addObserver(
@@ -435,6 +461,7 @@ public final class PerformanceEngineController: ObservableObject {
         bridgeLock.withLock { state in
             if active {
                 state.activePunchIns[fx] = max(0.15, velocity)
+                state.autopilot.noteManualHit()
             } else {
                 state.activePunchIns.removeValue(forKey: fx)
             }
@@ -517,7 +544,7 @@ public final class PerformanceEngineController: ObservableObject {
 
     /// Development aid for the `--test-kit` launch flag: replaces the preset with one where every
     /// pad is filled. 12 labelled clips (A), 12 alpha overlays (B), the default punch-in layout
-    /// (C) and 12 scenes (D), each scene a different clip,
+    /// (C) and a scene on every Group D scene pad, each scene a different clip,
     /// overlay and look. MIDI mappings and the master look are kept.
     public func loadTestKit() {
         importStatusMessage = "Generating test kit…"
@@ -527,7 +554,8 @@ public final class PerformanceEngineController: ObservableObject {
                 let caps = TestKitGenerator.keyCaps
                 let generators = ProceduralGeneratorKind.allCases
                 let morphs = MorphTransitionMode.allCases
-                let scenes: [SceneSnapshot] = (0..<12).map { i in
+                let scenePads = (0..<12).filter { ShowPreset.groupDActionPads[$0] == nil }
+                let scenes: [SceneSnapshot] = scenePads.map { i in
                     var look = preset.shaderParams
                     look.proceduralKind = generators[i % generators.count]
                     look.morphMode = morphs[i % morphs.count]
@@ -557,7 +585,7 @@ public final class PerformanceEngineController: ObservableObject {
                 activeScenePad = nil
                 frameZeroCache.prewarm(slots: kit.clips + kit.overlays)
                 syncPresetToBridge()
-                importStatusMessage = "Test kit loaded: 12 clips, 12 overlays, 12 punch-ins, 12 scenes"
+                importStatusMessage = "Test kit loaded: 12 clips, 12 overlays, 12 punch-ins, \(scenes.count) scenes"
             } catch {
                 importStatusMessage = "Test kit failed: \(error.localizedDescription)"
             }
@@ -659,6 +687,14 @@ public final class PerformanceEngineController: ObservableObject {
         // copy-on-write arrays/dictionaries). The evaluation runs after the lock is released, so
         // main-thread edits never wait on it.
         let (baseParams, routes, punchIns, speedMult) = bridgeLock.withLock { state in
+            // Autopilot decides on the beat grid; its hit joins the manual punch-ins (a manual
+            // hit of the same effect wins).
+            state.autopilot.step(beat: beat, audio: audio, settings: state.preset.autopilot,
+                                 pool: state.preset.punchInPads)
+            var punchIns = state.activePunchIns
+            if let auto = state.autopilot.active, punchIns[auto.fx] == nil {
+                punchIns[auto.fx] = auto.strength
+            }
             let step: Float = 0.08 // ~12 frames smooth transition at 60 Hz
             if abs(state.crossfadeTarget - state.crossfadeCurrent) > 0.002 {
                 state.crossfadeCurrent += (state.crossfadeTarget - state.crossfadeCurrent) * step
@@ -667,7 +703,7 @@ public final class PerformanceEngineController: ObservableObject {
             }
             var params = state.preset.shaderParams
             params.crossfader = state.crossfadeCurrent
-            return (params, state.preset.modulationRoutes, state.activePunchIns, state.speedMultiplier)
+            return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier)
         }
 
         let finalParams = baseParams.evaluated(audio: audio, beat: beat, routes: routes, activePunchIns: punchIns)
@@ -783,12 +819,16 @@ public final class PerformanceEngineController: ObservableObject {
                     self?.toggleOverlayPad(pad)
                 }
             case .punchInFX(let fx):
-                bridgeLock.withLock { $0.activePunchIns[fx] = max(0.2, event.value) }
+                bridgeLock.withLock {
+                    $0.activePunchIns[fx] = max(0.2, event.value)
+                    $0.autopilot.noteManualHit()
+                }
             case .punchInPad(let pad):
                 bridgeLock.withLock { state in
                     let fx = state.preset.punchInFX(forPad: pad)
                     state.activePunchIns[fx] = max(0.2, event.value)
                     state.heldPadFX[pad] = fx
+                    state.autopilot.noteManualHit()
                 }
             case .recallScene(let scenePad):
                 Task { @MainActor [weak self] in
@@ -824,6 +864,19 @@ public final class PerformanceEngineController: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.commitPresetEdit { $0.shaderParams.autoEnergyReactivity.toggle() }
                 }
+            // A pad toggles autopilot; a knob or fader sets it (on from the middle up).
+            case .toggleAutopilot:
+                let kind = event.kind
+                let value = event.value
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if kind == .controlChange {
+                        let on = value >= 0.5
+                        if on != self.preset.autopilot.enabled { self.setAutopilotEnabled(on) }
+                    } else {
+                        self.toggleAutopilot()
+                    }
+                }
             }
         }
     }
@@ -841,7 +894,11 @@ public final class PerformanceEngineController: ObservableObject {
         let queued = clockManager.queuedClipPadIndex
         if queuedClipPad != queued { queuedClipPad = queued }
 
-        let live = bridgeLock.withLock { ($0.activeClipPad, $0.activeOverlayPad, $0.activePunchIns) }
+        let live = bridgeLock.withLock { state -> (Int?, Int?, [PunchInFXKind: Float]) in
+            var punchIns = state.activePunchIns
+            if let auto = state.autopilot.active, punchIns[auto.fx] == nil { punchIns[auto.fx] = auto.strength }
+            return (state.activeClipPad, state.activeOverlayPad, punchIns)
+        }
         if activeClipPad != live.0 { activeClipPad = live.0 }
         if activeOverlayPad != live.1 { activeOverlayPad = live.1 }
         if activePunchIns != live.2 { activePunchIns = live.2 }
