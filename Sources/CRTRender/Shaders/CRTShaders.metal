@@ -814,6 +814,15 @@ constant uint kCodeGlyphs[23] = {
     0x1C1EF62Eu, 0x3FFFFFFFu
 };
 
+// How much of the cell's own colour fills the gaps between glyph dots, for a glyph size (pixel
+// size at 1080p) between 1 and `largest`. Small glyphs on pure black read as noise at full size
+// on the TV (the downscaled preview hides this, as it averages each cell back into its colour),
+// so the finest sizes keep a dim copy of the picture behind the glyphs; the largest are pure text.
+static inline float glyphBackfill(float cellScale, float largest) {
+    float t = saturate((max(cellScale, 1.0) - 1.0) / max(largest - 1.0, 1.0));
+    return 0.38 * (1.0 - t) * (1.0 - t);
+}
+
 // The scene as a glitchy glyph field: one glyph per cell picked by brightness, drawn in the cell's own
 // hue. Rows slip sideways like a scrolling terminal on 16ths (more on kicks and drops), and random
 // cells corrupt into pink/cyan glyphs on snares and hats.
@@ -849,7 +858,8 @@ static inline float3 glyphField(
     int gy = int(local.y / scale);
     bool lit = gx < 5 && gy < 6 && ((kCodeGlyphs[idx] >> uint(gy * 5 + gx)) & 1u) != 0u;
     if (!lit) {
-        return float3(0.003, 0.002, 0.006);
+        float back = corrupted ? 0.0 : glyphBackfill(u.glyphCellScale, 8.0);
+        return max(float3(0.003, 0.002, 0.006), c * back);
     }
 
     float3 ink;
@@ -938,11 +948,11 @@ static inline float3 asciiCode(
     int gx = int(local.x / scale);
     int gy = int(local.y / scale);
     bool lit = gx < 5 && gy < 6 && ((best >> uint(gy * 5 + gx)) & 1u) != 0u;
+    float3 avg = rgbSum / 30.0;
     if (!lit) {
-        return float3(0.002, 0.002, 0.003);
+        return max(float3(0.002, 0.002, 0.003), avg * glyphBackfill(u.codeCellScale, 16.0));
     }
 
-    float3 avg = rgbSum / 30.0;
     float peak = max(avg.r, max(avg.g, avg.b));
     float3 hue = peak > 1e-4 ? avg / peak : float3(1.0);
     float inkCount = max(float(popcount(best)), 1.0);
