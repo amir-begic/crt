@@ -126,13 +126,13 @@ import Testing
             let clip = try #require(mappings.first { $0.action == .triggerClipPad(pad) })
             #expect(clip.number == measuredGroupC[cap]! - 24, "clip pad \(cap)")
         }
-        // Group D, same order (measured: 9 = 83, "." = 72): "." is autopilot, the rest scenes.
+        // Group D, same order (measured: 9 = 83, "." = 72): "." autopilot, "0" clean, rest scenes.
         for (pad, cap) in keyCaps.enumerated() {
-            let action: MIDIControlAction = pad == 9 ? .toggleAutopilot : .recallScene(pad)
+            let action: MIDIControlAction = pad == 9 ? .toggleAutopilot : pad == 10 ? .cleanOutput : .recallScene(pad)
             let map = try #require(mappings.first { $0.action == action })
             #expect(map.number == measuredGroupC[cap]! + 12, "group D pad \(cap)")
         }
-        #expect(!mappings.contains { $0.action == .recallScene(9) })
+        #expect(!mappings.contains { $0.action == .recallScene(9) || $0.action == .recallScene(10) })
         // Every note in each group is used at most once.
         let notes = mappings.filter { $0.kind == .noteOn }.map(\.number)
         #expect(Set(notes).count == notes.count)
@@ -147,10 +147,10 @@ import Testing
         var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as! [String: Any]
         json.removeValue(forKey: "midiPadLayout")
         let loaded = try JSONDecoder().decode(ShowPreset.self, from: JSONSerialization.data(withJSONObject: json))
-        // The old tap-tempo key becomes a scene; D "." is autopilot, 9 0 ENT are scenes.
+        // The old tap-tempo key becomes a scene; D "." is autopilot, "0" clean, 9 and ENT scenes.
         #expect(loaded.midiMappings.map(\.number) == [69, 100, 83, 72, 73, 74])
         #expect(loaded.midiMappings.dropFirst(2).map(\.action)
-                == [.recallScene(8), .toggleAutopilot, .recallScene(10), .recallScene(11)])
+                == [.recallScene(8), .toggleAutopilot, .cleanOutput, .recallScene(11)])
         #expect(!loaded.midiMappings.contains { $0.action == .tapTempo })
         #expect(loaded.midiPadLayout == ShowPreset.currentMIDIPadLayout)
 
@@ -158,8 +158,8 @@ import Testing
         let again = try JSONDecoder().decode(ShowPreset.self, from: JSONEncoder().encode(loaded))
         #expect(again.midiMappings.map(\.number) == [69, 100, 83, 72, 73, 74])
 
-        // Layout 2 presets (all of Group D scenes): the default "." scene becomes autopilot,
-        // a "." key the user re-learned to something else stays as it is.
+        // Layout 2 presets (all of Group D scenes): the default "." and "0" scenes become
+        // autopilot and clean; a key the user re-learned to something else stays as it is.
         var layout2 = ShowPreset()
         layout2.midiMappings = [
             MIDIMapping(kind: .noteOn, number: 72, mode: .latch, action: .recallScene(9)),
@@ -167,11 +167,44 @@ import Testing
         ]
         layout2.midiPadLayout = 2
         let upgraded = try JSONDecoder().decode(ShowPreset.self, from: JSONEncoder().encode(layout2))
-        #expect(upgraded.midiMappings.map(\.action) == [.toggleAutopilot, .recallScene(10)])
+        #expect(upgraded.midiMappings.map(\.action) == [.toggleAutopilot, .cleanOutput])
         #expect(upgraded.midiMappings[0].mode == .toggle)
         layout2.midiMappings = [MIDIMapping(kind: .noteOn, number: 72, mode: .latch, action: .recallScene(3))]
         let learned = try JSONDecoder().decode(ShowPreset.self, from: JSONEncoder().encode(layout2))
         #expect(learned.midiMappings.map(\.action) == [.recallScene(3)])
+
+        // Layout 3 (autopilot already on "."): only "0" becomes clean.
+        var layout3 = ShowPreset()
+        layout3.midiMappings = [
+            MIDIMapping(kind: .noteOn, number: 72, mode: .toggle, action: .toggleAutopilot),
+            MIDIMapping(kind: .noteOn, number: 73, mode: .latch, action: .recallScene(10)),
+            MIDIMapping(kind: .noteOn, number: 74, mode: .latch, action: .recallScene(11)),
+        ]
+        layout3.midiPadLayout = 3
+        let layout4 = try JSONDecoder().decode(ShowPreset.self, from: JSONEncoder().encode(layout3))
+        #expect(layout4.midiMappings.map(\.action) == [.toggleAutopilot, .cleanOutput, .recallScene(11)])
+    }
+
+    /// The clean key's look: no generator, no overlay, default FX; keeps deck, morph, dimmer.
+    @Test func cleanedLookKeepsTheDeckAndDropsTheEffects() {
+        var busy = MasterShaderParams()
+        busy.crossfader = 1
+        busy.morphMode = .lumaWipe
+        busy.masterDimmer = 0.6
+        busy.proceduralKind = .datamosh
+        busy.proceduralOpacity = 1
+        busy.overlayOpacity = 0.9
+        busy.feedbackDecay = 0.9
+        busy.crtIntensity = 1
+        busy.glitchAmount = 0.8
+        busy.liquidWarp = 0.7
+        let clean = busy.cleaned()
+        #expect(clean.crossfader == 1 && clean.morphMode == .lumaWipe && clean.masterDimmer == 0.6)
+        #expect(clean.proceduralKind == .datamosh && clean.proceduralOpacity == 0)
+        #expect(clean.overlayOpacity == 0)
+        let defaults = MasterShaderParams()
+        #expect(clean.feedbackDecay == defaults.feedbackDecay && clean.crtIntensity == defaults.crtIntensity)
+        #expect(clean.glitchAmount == 0 && clean.liquidWarp == defaults.liquidWarp)
     }
 
     @Test func showPresetJSONRoundTrip() throws {

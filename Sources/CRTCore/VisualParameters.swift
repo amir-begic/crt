@@ -321,6 +321,24 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
 
     public init() {}
 
+    /// The calm look the clean key returns to: the current clip with the default CRT, feedback
+    /// and warp amounts, no glitch generator and no overlay. Keeps what isn't "an effect":
+    /// deck position, morph mode, the chosen generator and blend mode (just faded out), the
+    /// master dimmer and the auto-reactivity switch.
+    public func cleaned() -> MasterShaderParams {
+        var clean = MasterShaderParams()
+        clean.crossfader = crossfader
+        clean.morphMode = morphMode
+        clean.overlayBlendMode = overlayBlendMode
+        clean.proceduralKind = proceduralKind
+        clean.proceduralBlendMode = proceduralBlendMode
+        clean.masterDimmer = masterDimmer
+        clean.autoEnergyReactivity = autoEnergyReactivity
+        clean.overlayOpacity = 0
+        clean.proceduralOpacity = 0
+        return clean
+    }
+
     /// Applies the modulation matrix + active momentary Punch-In FX onto a base parameter set,
     /// returning the final clamped per-frame parameters sent to Metal.
     public func evaluated(
