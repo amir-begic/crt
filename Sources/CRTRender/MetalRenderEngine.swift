@@ -598,6 +598,8 @@ public final class MetalRenderEngine: @unchecked Sendable {
         let w = renderWidth
         let h = renderHeight
 
+        dumpFrameIfRequested(cmdBuffer: cmdBuffer, uniforms: uniforms)
+
         cmdBuffer.addCompletedHandler { [weak self] cb in
             _ = retainedCV
             let gpuMs = max(0, (cb.gpuEndTime - cb.gpuStartTime) * 1000.0)
@@ -785,6 +787,51 @@ public final class MetalRenderEngine: @unchecked Sendable {
         desc.arrayLength = max(1, slices)
         desc.usage = [.shaderRead]
         return device.makeTexture(descriptor: desc)!
+    }
+
+    // MARK: - Frame dump (development aid)
+
+    /// `CRT_FRAME_DUMP=/some/folder`: while GLYPH or CODE is on, saves the output frame about four
+    /// times a second as a PNG named after the effect and its glyph size. These are the exact
+    /// pixels sent to HDMI, for comparing against what the TV shows. Written off the render thread.
+    private static let frameDumpFolder: URL? = ProcessInfo.processInfo.environment["CRT_FRAME_DUMP"]
+        .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+    private var lastFrameDump: CFTimeInterval = 0
+    private var frameDumpCount = 0
+    private static let frameDumpQueue = DispatchQueue(label: "crt.frame-dump", qos: .utility)
+
+    private func dumpFrameIfRequested(cmdBuffer: MTLCommandBuffer, uniforms: MetalFrameUniforms) {
+        guard let folder = Self.frameDumpFolder,
+              uniforms.glyphAmount > 0.001 || uniforms.codeAmount > 0.001 else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastFrameDump >= 0.25 else { return }
+        lastFrameDump = now
+        frameDumpCount += 1
+        let w = masterOutputTexture.width, h = masterOutputTexture.height
+        let bytesPerRow = w * 4
+        guard let buffer = device.makeBuffer(length: bytesPerRow * h, options: .storageModeShared),
+              let blit = cmdBuffer.makeBlitCommandEncoder() else { return }
+        blit.copy(from: masterOutputTexture, sourceSlice: 0, sourceLevel: 0,
+                  sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: w, height: h, depth: 1),
+                  to: buffer, destinationOffset: 0, destinationBytesPerRow: bytesPerRow,
+                  destinationBytesPerImage: bytesPerRow * h)
+        blit.endEncoding()
+        var label = String(format: "%04d", frameDumpCount)
+        if uniforms.glyphAmount > 0.001 { label += String(format: "-glyph%g", uniforms.glyphCellScale) }
+        if uniforms.codeAmount > 0.001 { label += String(format: "-code%g", uniforms.codeCellScale) }
+        let url = folder.appendingPathComponent(label + ".png")
+        cmdBuffer.addCompletedHandler { _ in
+            Self.frameDumpQueue.async {
+                let space = CGColorSpace(name: CGColorSpace.sRGB)!
+                let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+                guard let ctx = CGContext(data: buffer.contents(), width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: bytesPerRow, space: space, bitmapInfo: info),
+                      let image = ctx.makeImage() else { return }
+                let rep = NSBitmapImageRep(cgImage: image)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            }
+        }
     }
 
     /// Test-only: copies the last rendered frame (8-bit BGRA, sRGB-encoded) into memory. Runs on
