@@ -28,6 +28,29 @@ cd crt
 open dist/CRT.app
 ```
 
+### Test kit: every pad filled
+
+To try the K.O. II or the Control Deck without importing media, start CRT with `--test-kit`:
+
+```bash
+open dist/CRT.app --args --test-kit
+# or, from the CLI / a script:
+CRT_TEST_KIT=1 swift run CRTApp
+```
+
+It loads a **Test Kit** preset with every pad filled:
+
+| Group | Contents |
+| :--- | :--- |
+| **A** clips | 12 generated clips, each in its own colour and labelled with its group and key (`A 7`, `A .`, `A ent`), with a beat counter and moving stripes at 128 BPM |
+| **B** layers | 12 transparent overlays labelled `B 7` etc., with a ring pulsing on the beat |
+| **C** punch-ins | the default 12-effect layout |
+| **D** scenes | 12 scenes, each with a different clip, overlay (every other scene), glitch generator, morph mode and CRT strength |
+
+Your MIDI mappings and master look are kept; everything else in the current preset is replaced. Save it with **preset → save preset…** to keep it.
+
+The media is ProRes (422 LT for clips, 4444 for overlays) at 960×540, two bars per loop. It's generated on first use (a few seconds) into `~/Library/Caches/local.dj.crt/TestKit/v1` (about 330 MB) and reused after that. Delete the folder to free the space or force a regenerate. The generator is [`Sources/CRTMedia/TestKitGenerator.swift`](Sources/CRTMedia/TestKitGenerator.swift).
+
 ### Option 2: Open Directly in Xcode
 ```bash
 open Package.swift
