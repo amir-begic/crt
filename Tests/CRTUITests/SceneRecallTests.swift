@@ -29,5 +29,13 @@ import Testing
         #expect(engine.preset.shaderParams.masterDimmer == 0.4, "a scene never changes the dimmer")
         #expect(engine.preset.modulationRoutes.count == 1)
         #expect(engine.activeScenePad == 6)
+
+        // Replacing overwrites; clearing empties the pad.
+        engine.commitPresetEdit { $0.shaderParams.crtIntensity = 0.3 }
+        engine.captureCurrentScene(toPad: 6)
+        #expect(engine.preset.scenes.filter { $0.padIndex == 6 }.map(\.shaderParams.crtIntensity) == [0.3])
+        engine.clearScene(6)
+        #expect(!engine.preset.scenes.contains { $0.padIndex == 6 })
+        #expect(engine.activeScenePad == nil)
     }
 }

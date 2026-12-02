@@ -298,6 +298,12 @@ public final class PerformanceEngineController: ObservableObject {
         }
     }
 
+    /// Empties a scene pad; it shows "click to save" again.
+    public func clearScene(_ padIndex: Int) {
+        commitPresetEdit { $0.scenes.removeAll { $0.padIndex == padIndex } }
+        if activeScenePad == padIndex { activeScenePad = nil }
+    }
+
     public func setSceneGlide(_ glide: SceneGlide) {
         commitPresetEdit { $0.sceneGlide = glide }
     }
