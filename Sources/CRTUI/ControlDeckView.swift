@@ -263,7 +263,21 @@ public struct ControlDeckView: View {
                             title: { $0.displayName.lowercased() },
                             set: { mode in engine.commitPresetEdit { $0.shaderParams.morphMode = mode } })
 
-                LegendRule(title: "procedural")
+                LegendRule(title: "source")
+                    .padding(.top, S.xs)
+                labeledMenu("generator",
+                            items: SourceGeneratorKind.allCases,
+                            selection: engine.preset.shaderParams.sourceKind,
+                            title: { $0.displayName.lowercased() },
+                            set: { kind in engine.commitPresetEdit { $0.shaderParams.sourceKind = kind } })
+                labeledMenu("blend",
+                            items: OverlayBlendMode.allCases,
+                            selection: engine.preset.shaderParams.sourceBlendMode,
+                            title: { $0.displayName.lowercased() },
+                            set: { mode in engine.commitPresetEdit { $0.shaderParams.sourceBlendMode = mode } })
+                fader("opacity", \.shaderParams.sourceOpacity, range: 0...1)
+
+                LegendRule(title: "glitch")
                     .padding(.top, S.xs)
                 labeledMenu("generator",
                             items: ProceduralGeneratorKind.allCases,

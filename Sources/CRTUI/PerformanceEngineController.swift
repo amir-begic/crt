@@ -606,7 +606,8 @@ public final class PerformanceEngineController: ObservableObject {
     /// Development aid for the `--test-kit` launch flag: replaces the preset with one where every
     /// pad is filled. 12 labelled clips (A), 12 alpha overlays (B), the default punch-in layout
     /// (C) and a scene on every Group D scene pad, each scene a different clip,
-    /// overlay and look. MIDI mappings and the master look are kept.
+    /// overlay and look (source layer, glitch generator, morph, CRT). MIDI mappings and the
+    /// master look are kept.
     public func loadTestKit() {
         importStatusMessage = "Generating test kit…"
         Task {
@@ -614,11 +615,16 @@ public final class PerformanceEngineController: ObservableObject {
                 let kit = try await TestKitGenerator.make()
                 let caps = TestKitGenerator.keyCaps
                 let generators = ProceduralGeneratorKind.allCases
+                let sources = SourceGeneratorKind.allCases.filter { $0 != .none }
+                // Blend/opacity pairs that keep the clip underneath visible.
+                let sourceBlends: [(OverlayBlendMode, Float)] = [(.screen, 1), (.difference, 1), (.normal, 0.6), (.add, 0.7)]
                 let morphs = MorphTransitionMode.allCases
                 let scenePads = (0..<12).filter { ShowPreset.groupDActionPads[$0] == nil }
-                let scenes: [SceneSnapshot] = scenePads.map { i in
+                let scenes: [SceneSnapshot] = scenePads.enumerated().map { k, i in
                     var look = preset.shaderParams
                     look.proceduralKind = generators[i % generators.count]
+                    look.sourceKind = sources[k % sources.count]     // every source across the scene pads
+                    (look.sourceBlendMode, look.sourceOpacity) = sourceBlends[k % sourceBlends.count]
                     look.morphMode = morphs[i % morphs.count]
                     look.crtIntensity = [0.2, 0.55, 0.9, 0.4][i % 4]
                     look.feedbackDecay = [0.1, 0.5, 0.8, 0.3][(i / 2) % 4]

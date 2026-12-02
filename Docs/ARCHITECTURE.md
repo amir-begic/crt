@@ -31,7 +31,7 @@
    - Driven by a `CVDisplayLink` (display refresh rate).
    - Video frames are wrapped into Metal textures without a copy through `CVMetalTextureCache`, as `bgra8Unorm_srgb`, so sampling converts sRGB to linear light.
    - One command buffer per frame:
-     1. Deck composite in 16-bit float (`rgba16Float`): the two decks with the morph transition (crossfade, luma wipe, liquid melt, feedback smear), the overlay layer (8 blend modes) and the procedural glitch generator.
+     1. Deck composite in 16-bit float (`rgba16Float`): the two decks with the morph transition (crossfade, luma wipe, liquid melt, feedback smear), the generative source layer (plasma family, 8 blend modes; `sampleScene` includes it so resampling glitches process it), the overlay layer (8 blend modes) and the procedural glitch generator.
      2. Ping-pong feedback trails (`rgba16Float`).
      3. Frame history (48 downscaled frames for Slit-scan) and, only while Tile or Slit-scan is held, a scene punch-in pass before the master FX.
      4. Master FX (CRT phosphor and scanlines, VHS glitch, liquid warp, strobe, Code, Glyph, Type flash, Hue flip), a highlight rolloff, and the sRGB encode into an 8-bit `bgra8Unorm` target.

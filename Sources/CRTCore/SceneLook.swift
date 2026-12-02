@@ -58,6 +58,15 @@ extension MasterShaderParams {
         for path in Self.glidingValues {
             out[keyPath: path] = self[keyPath: path] + (target[keyPath: path] - self[keyPath: path]) * t
         }
+        // The source layer fades in or out instead of popping when a scene turns it on or off:
+        // "off" counts as opacity 0, and a source being turned off stays visible while it fades.
+        let fromSource = sourceKind == .none ? 0 : sourceOpacity
+        let toSource = target.sourceKind == .none ? 0 : target.sourceOpacity
+        out.sourceOpacity = fromSource + (toSource - fromSource) * t
+        if target.sourceKind == .none {
+            out.sourceKind = sourceKind
+            out.sourceBlendMode = sourceBlendMode
+        }
         return out
     }
 }
@@ -90,11 +99,14 @@ extension ShowPreset {
 }
 
 extension SceneSnapshot {
-    /// Short description of what the scene holds, for the pad mirror ("clip 7 · overlay 3 · datamosh").
+    /// Short description of what the scene holds, for the pad mirror ("clip 7 · layer 3 · melt field · datamosh").
     public func summary(keyCap: (Int) -> String = ShowPreset.keyCap(forPad:)) -> String {
         var parts: [String] = []
         if let clip = clipPadIndex { parts.append("clip \(keyCap(clip))") }
         if let overlay = overlayPadIndex { parts.append("layer \(keyCap(overlay))") }
+        if shaderParams.sourceKind != .none && shaderParams.sourceOpacity > 0.01 {
+            parts.append(shaderParams.sourceKind.displayName.lowercased())
+        }
         if shaderParams.proceduralOpacity > 0.01 {
             parts.append(shaderParams.proceduralKind.displayName.lowercased())
         }

@@ -81,6 +81,9 @@ public struct MetalFrameUniforms {
     public var typeFlashAmount: Float = 0
     public var typeFlashSize: Float = 0.6
     public var typeWordCount: Int32 = 0
+    public var sourceKind: Int32 = 0
+    public var sourceOpacity: Float = 1
+    public var sourceBlendMode: Int32 = 0
 
     public init() {}
 }
@@ -393,6 +396,9 @@ public final class MetalRenderEngine: @unchecked Sendable {
         uniforms.proceduralKind = params.proceduralKind.rawValue
         uniforms.proceduralOpacity = params.proceduralOpacity
         uniforms.proceduralBlendMode = params.proceduralBlendMode.rawValue
+        uniforms.sourceKind = params.sourceKind.rawValue
+        uniforms.sourceOpacity = params.sourceOpacity
+        uniforms.sourceBlendMode = params.sourceBlendMode.rawValue
         uniforms.feedbackDecay = params.feedbackDecay
         uniforms.feedbackZoom = params.feedbackZoom
         uniforms.feedbackRotation = params.feedbackRotation

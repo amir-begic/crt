@@ -15,7 +15,7 @@
 | **A** | 36–47 | **Clips** (latch): switch to clip 1–12 using the current morph transition, quantized to the beat grid. |
 | **B** | 48–59 | **Overlays** (toggle): show or hide the ProRes 4444 alpha overlay on that pad. |
 | **C** | 60–71 | **Punch-in FX** (momentary, velocity-sensitive): hold to engage the pad's effect. Default: CRT Overdrive, VHS Tear, Glyph, Beat Strobe, Code (ASCII art), 1/8 and 1/16 Stutter, RGB Split, Hue Flip, Tunnel, Zoom, Blackout. Reassign any pad from the 16-effect library (adds Tile, Slit-scan and Type flash) in **Settings (⌘,)** or the pad's right-click menu. |
-| **D** | 72–83 | **Scenes** on keys 1–9 and ENTER: click an empty pad in the Control Deck to save the current look (clip, overlay, generator, FX, audio modulation); hit it to recall, gliding over a beat by default. The dimmer and macro knobs never change on recall. The recalled scene stays lit. **`.` turns autopilot on and off**, **`0` is clean** (drop all FX back to a clean picture); see the README. `ENTER` is reserved for a further control and is a scene until then. |
+| **D** | 72–83 | **Scenes** on keys 1–9 and ENTER: click an empty pad in the Control Deck to save the current look (clip, overlay, source, generator, FX, audio modulation); hit it to recall, gliding over a beat by default. The dimmer and macro knobs never change on recall. The recalled scene stays lit. **`.` turns autopilot on and off**, **`0` is clean** (drop all FX back to a clean picture); see the README. `ENTER` is reserved for a further control and is a scene until then. |
 
 Tap tempo, ×2 / ÷2 and phase nudge (+ / −) are in the Control Deck's top bar.
 

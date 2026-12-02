@@ -63,6 +63,30 @@ public enum ProceduralGeneratorKind: Int32, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Generative source layers (the plasma family). Unlike the glitch generators they draw their own
+/// image, blended over the decks before the overlay, so a glitch generator can process them.
+public enum SourceGeneratorKind: Int32, Codable, CaseIterable, Sendable {
+    case none       = 0
+    case plasma     = 1
+    case moire      = 2
+    case acidTunnel = 3
+    case badSignal  = 4
+    case meltField  = 5
+    case corruptGradient = 6
+
+    public var displayName: String {
+        switch self {
+        case .none:       return "Off"
+        case .plasma:     return "Plasma"
+        case .moire:      return "Moiré"
+        case .acidTunnel: return "Acid Tunnel"
+        case .badSignal:  return "Bad Signal"
+        case .meltField:  return "Melt Field"
+        case .corruptGradient: return "Corrupt Gradient"
+        }
+    }
+}
+
 /// Library of momentary "Punch-In FX". Any of them can be assigned to any of the 12 K.O. II
 /// Group C pads (see `ShowPreset.punchInPads`); raw values are stable for presets and MIDI.
 public enum PunchInFXKind: Int, Codable, CaseIterable, Sendable {
@@ -277,6 +301,11 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
     public var crossfader: Float = 0.0           // 0 = Deck A, 1 = Deck B
     public var morphMode: MorphTransitionMode = .liquidMelt
 
+    // Generative source layer (over the decks, under the overlay and glitch generator)
+    public var sourceKind: SourceGeneratorKind = .none
+    public var sourceOpacity: Float = 1.0
+    public var sourceBlendMode: OverlayBlendMode = .normal
+
     // Overlays
     public var overlayOpacity: Float = 0.0
     public var overlayBlendMode: OverlayBlendMode = .screen
@@ -322,14 +351,17 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
     public init() {}
 
     /// The calm look the clean key returns to: the current clip with the default CRT, feedback
-    /// and warp amounts, no glitch generator and no overlay. Keeps what isn't "an effect":
-    /// deck position, morph mode, the chosen generator and blend mode (just faded out), the
-    /// master dimmer and the auto-reactivity switch.
+    /// and warp amounts, no source layer, no glitch generator and no overlay. Keeps what isn't
+    /// "an effect": deck position, morph mode, the chosen source and generator and their blend
+    /// modes (just faded out), the master dimmer and the auto-reactivity switch.
     public func cleaned() -> MasterShaderParams {
         var clean = MasterShaderParams()
         clean.crossfader = crossfader
         clean.morphMode = morphMode
         clean.overlayBlendMode = overlayBlendMode
+        clean.sourceKind = sourceKind
+        clean.sourceBlendMode = sourceBlendMode
+        clean.sourceOpacity = 0
         clean.proceduralKind = proceduralKind
         clean.proceduralBlendMode = proceduralBlendMode
         clean.masterDimmer = masterDimmer
@@ -498,6 +530,9 @@ extension MasterShaderParams {
         }
         crossfader = read(.crossfader, crossfader)
         morphMode = read(.morphMode, morphMode)
+        sourceKind = read(.sourceKind, sourceKind)
+        sourceOpacity = read(.sourceOpacity, sourceOpacity)
+        sourceBlendMode = read(.sourceBlendMode, sourceBlendMode)
         overlayOpacity = read(.overlayOpacity, overlayOpacity)
         overlayBlendMode = read(.overlayBlendMode, overlayBlendMode)
         proceduralKind = read(.proceduralKind, proceduralKind)
