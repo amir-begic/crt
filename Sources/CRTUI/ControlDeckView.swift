@@ -19,6 +19,10 @@ public struct MetalPreviewView: NSViewRepresentable {
     public func makeNSView(context: Context) -> MetalSurfaceView {
         let view = MetalSurfaceView(device: renderEngine.device, lowLatencyDoubleBuffer: false)
         renderEngine.attachPreviewLayer(view.metalLayer)
+        let layer = view.metalLayer
+        view.onVisibilityChange = { [renderEngine] visible in
+            renderEngine.setPreviewLayerVisible(layer, visible)
+        }
         return view
     }
 

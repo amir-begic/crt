@@ -133,6 +133,46 @@ public final class MetalSurfaceView: NSView {
         metalLayer
     }
 
+    /// Called on the main thread when the view's window starts or stops being visible
+    /// (minimised, fully covered, on another Space). Also called once when the view moves
+    /// into a window.
+    public var onVisibilityChange: ((Bool) -> Void)?
+    private var windowObservers: [NSObjectProtocol] = []
+
+    /// Whether any part of the view's window is on screen. (Occlusion already covers a
+    /// minimised window; `isMiniaturized` is still true while it un-minimises, so it isn't used.)
+    public var isShownOnScreen: Bool {
+        guard let window, !isHiddenOrHasHiddenAncestor else { return false }
+        return window.occlusionState.contains(.visible)
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        windowObservers = []
+        if let window {
+            let names: [Notification.Name] = [
+                NSWindow.didChangeOcclusionStateNotification,
+                NSWindow.didMiniaturizeNotification,
+                NSWindow.didDeminiaturizeNotification
+            ]
+            windowObservers = names.map { name in
+                NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.reportVisibility() }
+                }
+            }
+        }
+        reportVisibility()
+    }
+
+    private func reportVisibility() {
+        onVisibilityChange?(isShownOnScreen)
+    }
+
+    deinit {
+        windowObservers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
     public override var wantsUpdateLayer: Bool { true }
 
     @available(*, unavailable)
@@ -314,6 +354,21 @@ public final class MetalRenderEngine: @unchecked Sendable {
             return true
         }
         if detached { previewFlight.withLock { $0 = PreviewFlight() } }
+    }
+
+    /// Preview layers whose window can't be seen. macOS doesn't show their frames, so their
+    /// drawables never come back and `nextDrawable()` would block the render thread (and with
+    /// it the next HDMI frame). The preview isn't drawn at all while its layer is in here.
+    private let hiddenPreviewLayers = OSAllocatedUnfairLock(initialState: Set<ObjectIdentifier>())
+
+    /// Tells the engine whether `layer`'s window is visible. Call from the preview view.
+    public func setPreviewLayerVisible(_ layer: CAMetalLayer, _ visible: Bool) {
+        let id = ObjectIdentifier(layer)
+        let changed = hiddenPreviewLayers.withLock { hidden -> Bool in
+            visible ? hidden.remove(id) != nil : hidden.insert(id).inserted
+        }
+        // Drawables handed out before it was hidden may never be reported as shown.
+        if changed && visible { previewFlight.withLock { $0 = PreviewFlight() } }
     }
 
     /// The current preview target (tests only).
@@ -558,7 +613,9 @@ public final class MetalRenderEngine: @unchecked Sendable {
         // Preview last, in its own command buffer: the HDMI frame above is already committed,
         // so a preview that can't get a drawable (window covered, minimised, slow compositor)
         // can never delay the output that matters at a gig.
-        if let previewLayer = targets.preview {
+        if let previewLayer = targets.preview,
+           case let previewID = ObjectIdentifier(previewLayer),
+           !hiddenPreviewLayers.withLock({ $0.contains(previewID) }) {
             presentPreview(on: previewLayer, hdmiAttached: targets.hdmi != nil)
         }
 
@@ -578,6 +635,8 @@ public final class MetalRenderEngine: @unchecked Sendable {
     private let previewFlight = OSAllocatedUnfairLock(initialState: PreviewFlight())
     /// Frames the preview skipped because all its drawables were busy (for diagnostics/tests).
     public private(set) var previewFramesSkipped = 0
+    /// Frames the preview was drawn (for diagnostics/tests).
+    public private(set) var previewFramesDrawn = 0
 
     /// Whether to draw the preview this frame: half rate while HDMI is attached (the preview is
     /// only a monitor), and never when all its drawables are still waiting to be shown, because
@@ -630,6 +689,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
         }
         cmd.present(drawable)
         cmd.commit()
+        previewFramesDrawn += 1
     }
 
     // MARK: - Private Metal Helpers
