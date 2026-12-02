@@ -113,7 +113,7 @@ public final class PerformanceEngineController: ObservableObject {
     public init() {
         let audio = CoreAudioCaptureEngine()
         self.audioEngine = audio
-        self.clockManager = ClockManager(onsetHistory: audio.onsetHistory)
+        self.clockManager = ClockManager(onsetHistory: audio.onsetHistory, beatFeatures: audio.beatFeatures)
         do {
             self.renderEngine = try MetalRenderEngine()
         } catch {

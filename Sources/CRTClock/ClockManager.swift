@@ -335,11 +335,12 @@ public final class ClockManager: @unchecked Sendable {
 
     private let triggerLock = OSAllocatedUnfairLock<PendingTrigger?>(initialState: nil)
 
-    /// `onsetHistory` feeds the audio-detected clock; pass the capture engine's history.
-    public init(onsetHistory: OnsetHistory = OnsetHistory()) {
+    /// `onsetHistory` and `beatFeatures` feed the audio-detected clock (tempo and beat 1 of the
+    /// bar); pass the capture engine's.
+    public init(onsetHistory: OnsetHistory = OnsetHistory(), beatFeatures: BeatFeatureHistory? = nil) {
         self.sources = [
             .abletonLink: AbletonLinkClockSource(),
-            .audioTap: AudioBeatClockSource(history: onsetHistory),
+            .audioTap: AudioBeatClockSource(history: onsetHistory, features: beatFeatures),
             .proDJLink: ProDJLinkClockSource()
         ]
     }
