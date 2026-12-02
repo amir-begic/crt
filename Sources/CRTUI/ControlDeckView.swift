@@ -591,7 +591,7 @@ public struct ControlDeckView: View {
         PadKey(
             keyCap: keyCap,
             title: scene?.name.lowercased() ?? "scene \(keyCap)",
-            subtitle: scene != nil ? "click to recall" : "click to save",
+            subtitle: scene?.summary() ?? "click to save",
             thumbnailPath: nil,
             isEmpty: scene == nil,
             state: scene != nil && engine.activeScenePad == padIndex ? .lit : .idle
@@ -603,11 +603,33 @@ public struct ControlDeckView: View {
                 engine.captureCurrentScene(toPad: padIndex)
             }
         }
+        .help(scene == nil
+              ? "Click to save the current look here: clip, overlay, generator, FX and audio modulation."
+              : "Click to recall. Right-click to update it with the current look, clear it, or set the scene transition.")
         .contextMenu {
-            Button("save current scene here") { engine.captureCurrentScene(toPad: padIndex) }
+            Button(scene == nil ? "save current look here" : "update with current look") {
+                engine.captureCurrentScene(toPad: padIndex)
+            }
+            if scene != nil {
+                Button("clear scene") { engine.clearScene(padIndex) }
+            }
+            Menu("scene transition") {
+                ForEach(SceneGlide.allCases, id: \.self) { glide in
+                    Button {
+                        engine.setSceneGlide(glide)
+                    } label: {
+                        if glide == engine.preset.sceneGlide {
+                            Label(glide.title, systemImage: "checkmark")
+                        } else {
+                            Text(glide.title)
+                        }
+                    }
+                }
+            }
             Button("midi learn pad") { engine.armMIDILearn(for: .recallScene(padIndex), mode: .latch, label: "Scene \(keyCap)") }
         }
     }
+
 
     // MARK: - Autopilot
 
