@@ -36,6 +36,8 @@ public final class PerformanceEngineController: ObservableObject {
     @Published public var activeOverlayPad: Int? = nil
     @Published public var queuedClipPad: Int? = nil
     @Published public var activePunchIns: [PunchInFXKind: Float] = [:]
+    /// The scene pad last recalled or saved (lit in the Group D pad mirror).
+    @Published public var activeScenePad: Int? = nil
 
     /// 30 Hz meters & MIDI monitor, isolated so they don't invalidate the whole Control Deck.
     public let monitor = LiveMonitorModel()
@@ -395,8 +397,25 @@ public final class PerformanceEngineController: ObservableObject {
         guard let scene = preset.scenes.first(where: { $0.padIndex == padIndex }) else { return }
         preset.shaderParams = scene.shaderParams
         syncPresetToBridge()
+        activeScenePad = padIndex
         if let clip = scene.clipPadIndex { triggerClipPad(clip) }
-        if let ov = scene.overlayPadIndex { toggleOverlayPad(ov) }
+        // Set the scene's overlay state rather than toggling it: recalling a scene whose overlay
+        // is already showing keeps it, and a scene without one turns the current one off.
+        if let ov = scene.overlayPadIndex {
+            if activeOverlayPad != ov { toggleOverlayPad(ov) }
+        } else if let current = activeOverlayPad {
+            toggleOverlayPad(current)
+        }
+    }
+
+    /// Cycles the morph transition through the UI copy of the preset, so the morph menu
+    /// updates and a later settings change doesn't revert it.
+    public func cycleMorphMode() {
+        commitPresetEdit { preset in
+            let all = MorphTransitionMode.allCases
+            let index = all.firstIndex(of: preset.shaderParams.morphMode) ?? 0
+            preset.shaderParams.morphMode = all[(index + 1) % all.count]
+        }
     }
 
     public func captureCurrentScene(toPad padIndex: Int) {
@@ -410,6 +429,7 @@ public final class PerformanceEngineController: ObservableObject {
         preset.scenes.removeAll { $0.padIndex == padIndex }
         preset.scenes.append(snap)
         syncPresetToBridge()
+        activeScenePad = padIndex
     }
 
     // MARK: - MIDI Learn & Presets
@@ -432,6 +452,55 @@ public final class PerformanceEngineController: ObservableObject {
         midiLearnTargetLabel = nil
     }
 
+    /// Development aid for the `--test-kit` launch flag: replaces the preset with one where every
+    /// pad is filled. 12 labelled clips (A), 12 alpha overlays (B), the default punch-in layout
+    /// (C) and 12 scenes (D), each scene a different clip,
+    /// overlay and look. MIDI mappings and the master look are kept.
+    public func loadTestKit() {
+        importStatusMessage = "Generating test kit…"
+        Task {
+            do {
+                let kit = try await TestKitGenerator.make()
+                let caps = TestKitGenerator.keyCaps
+                let generators = ProceduralGeneratorKind.allCases
+                let morphs = MorphTransitionMode.allCases
+                let scenes: [SceneSnapshot] = (0..<12).map { i in
+                    var look = preset.shaderParams
+                    look.proceduralKind = generators[i % generators.count]
+                    look.morphMode = morphs[i % morphs.count]
+                    look.crtIntensity = [0.2, 0.55, 0.9, 0.4][i % 4]
+                    look.feedbackDecay = [0.1, 0.5, 0.8, 0.3][(i / 2) % 4]
+                    look.overlayOpacity = i.isMultiple(of: 2) ? 0.85 : 0
+                    return SceneSnapshot(
+                        padIndex: i,
+                        name: "test \(caps[i])",
+                        clipPadIndex: (i * 5) % 12,                       // spread over the clip pads
+                        overlayPadIndex: i.isMultiple(of: 2) ? (i * 7 + 3) % 12 : nil,
+                        shaderParams: look
+                    )
+                }
+                var kitPreset = ShowPreset(
+                    name: "Test Kit",
+                    clipSlots: kit.clips,
+                    overlaySlots: kit.overlays,
+                    scenes: scenes,
+                    shaderParams: preset.shaderParams,
+                    modulationRoutes: preset.modulationRoutes,
+                    midiMappings: preset.midiMappings,
+                    punchInPads: PunchInFXKind.defaultPadLayout
+                )
+                kitPreset.typeFlashWords = preset.typeFlashWords
+                preset = kitPreset
+                activeScenePad = nil
+                frameZeroCache.prewarm(slots: kit.clips + kit.overlays)
+                syncPresetToBridge()
+                importStatusMessage = "Test kit loaded: 12 clips, 12 overlays, 12 punch-ins, 12 scenes"
+            } catch {
+                importStatusMessage = "Test kit failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
     public func savePresetPanel() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(preset.name).\(ShowPreset.fileExtension)"
@@ -452,6 +521,7 @@ public final class PerformanceEngineController: ObservableObject {
         do {
             let loaded = try ShowPreset.load(from: url)
             self.preset = loaded
+            activeScenePad = nil
             frameZeroCache.prewarm(slots: loaded.clipSlots + loaded.overlaySlots)
             syncPresetToBridge()
             importStatusMessage = "Loaded set: \(loaded.name)"
@@ -684,14 +754,13 @@ public final class PerformanceEngineController: ObservableObject {
                 clockManager.nudgePhase(beats: 0.04)
             case .nudgePhaseBackward:
                 clockManager.nudgePhase(beats: -0.04)
+            // These change the preset, so they go through the UI copy (a MIDI-learned mapping).
             case .cycleMorphMode:
-                bridgeLock.withLock { state in
-                    let all = MorphTransitionMode.allCases
-                    let next = (Int(state.preset.shaderParams.morphMode.rawValue) + 1) % all.count
-                    state.preset.shaderParams.morphMode = all[next]
-                }
+                Task { @MainActor [weak self] in self?.cycleMorphMode() }
             case .toggleAutoReactivity:
-                bridgeLock.withLock { $0.preset.shaderParams.autoEnergyReactivity.toggle() }
+                Task { @MainActor [weak self] in
+                    self?.commitPresetEdit { $0.shaderParams.autoEnergyReactivity.toggle() }
+                }
             }
         }
     }

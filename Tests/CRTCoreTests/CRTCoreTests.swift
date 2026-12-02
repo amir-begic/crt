@@ -110,6 +110,52 @@ import Testing
         #expect(PunchInFXKind.allCases.allSatisfy { $0.pressureBehaviour.hasPrefix("pressure → ") })
     }
 
+    /// Notes measured on a real K.O. II (02.12.2026): the device counts from the bottom row up.
+    @Test func ko2PadNotesFollowTheDevice() throws {
+        // CRT pad index -> key cap: 0...8 = "1"..."9", 9 = ".", 10 = "0", 11 = ENTER.
+        let measuredGroupC: [String: UInt8] = [
+            ".": 60, "0": 61, "ent": 62, "1": 63, "2": 64, "3": 65,
+            "4": 66, "5": 67, "6": 68, "7": 69, "8": 70, "9": 71,
+        ]
+        let keyCaps = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "ent"]
+        let mappings = ShowPreset.defaultKO2Mappings()
+        for (pad, cap) in keyCaps.enumerated() {
+            let map = try #require(mappings.first { $0.action == .punchInPad(pad) })
+            #expect(map.number == measuredGroupC[cap], "pad \(cap)")
+            // Group A uses the same order (measured: 7 8 9 = 45 46 47, "." = 36).
+            let clip = try #require(mappings.first { $0.action == .triggerClipPad(pad) })
+            #expect(clip.number == measuredGroupC[cap]! - 24, "clip pad \(cap)")
+        }
+        // Group D: all 12 keys are scenes, in the same order (measured: 9 = 83, "." = 72).
+        for (pad, cap) in keyCaps.enumerated() {
+            let scene = try #require(mappings.first { $0.action == .recallScene(pad) })
+            #expect(scene.number == measuredGroupC[cap]! + 12, "scene pad \(cap)")
+        }
+        // Every note in each group is used at most once.
+        let notes = mappings.filter { $0.kind == .noteOn }.map(\.number)
+        #expect(Set(notes).count == notes.count)
+
+        // Presets saved with the old order are moved on load; MIDI-learned notes stay put.
+        var legacy = ShowPreset()
+        legacy.midiMappings = [
+            MIDIMapping(kind: .noteOn, number: 66, mode: .momentary, action: .punchInPad(6)),   // old "7"
+            MIDIMapping(kind: .noteOn, number: 100, mode: .momentary, action: .punchInPad(0)),  // learned
+            MIDIMapping(kind: .noteOn, number: 80, mode: .momentary, action: .tapTempo),          // old D "9"
+        ]
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as! [String: Any]
+        json.removeValue(forKey: "midiPadLayout")
+        let loaded = try JSONDecoder().decode(ShowPreset.self, from: JSONSerialization.data(withJSONObject: json))
+        // The old tap-tempo key becomes a scene; Group D keys 9 . 0 ENT are scenes 9-12.
+        #expect(loaded.midiMappings.map(\.number) == [69, 100, 83, 72, 73, 74])
+        #expect(loaded.midiMappings.dropFirst(2).map(\.action) == (8..<12).map { .recallScene($0) })
+        #expect(!loaded.midiMappings.contains { $0.action == .tapTempo })
+        #expect(loaded.midiPadLayout == ShowPreset.currentMIDIPadLayout)
+
+        // A preset saved with the new layout is not migrated a second time.
+        let again = try JSONDecoder().decode(ShowPreset.self, from: JSONEncoder().encode(loaded))
+        #expect(again.midiMappings.map(\.number) == [69, 100, 83, 72, 73, 74])
+    }
+
     @Test func showPresetJSONRoundTrip() throws {
         var preset = ShowPreset(name: "Warehouse Peak Set")
         preset.clipSlots = [
