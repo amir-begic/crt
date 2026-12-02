@@ -487,26 +487,31 @@ public struct ControlDeckView: View {
             }
 
         case .d:
-            let scene = engine.preset.scenes.first(where: { $0.padIndex == padIndex })
-            PadKey(
-                keyCap: keyCap,
-                title: scene?.name.lowercased() ?? "scene \(padIndex + 1)",
-                subtitle: scene != nil ? "click to recall" : "click to save",
-                thumbnailPath: nil,
-                isEmpty: scene == nil,
-                state: .idle
-            )
-            .onTapGesture {
-                if scene != nil {
-                    engine.recallScene(padIndex)
-                } else {
-                    engine.captureCurrentScene(toPad: padIndex)
-                }
+            scenePad(keyCap: keyCap, padIndex: padIndex)
+        }
+    }
+
+    @ViewBuilder
+    private func scenePad(keyCap: String, padIndex: Int) -> some View {
+        let scene = engine.preset.scenes.first(where: { $0.padIndex == padIndex })
+        PadKey(
+            keyCap: keyCap,
+            title: scene?.name.lowercased() ?? "scene \(keyCap)",
+            subtitle: scene != nil ? "click to recall" : "click to save",
+            thumbnailPath: nil,
+            isEmpty: scene == nil,
+            state: scene != nil && engine.activeScenePad == padIndex ? .lit : .idle
+        )
+        .onTapGesture {
+            if scene != nil {
+                engine.recallScene(padIndex)
+            } else {
+                engine.captureCurrentScene(toPad: padIndex)
             }
-            .contextMenu {
-                Button("save current scene here") { engine.captureCurrentScene(toPad: padIndex) }
-                Button("midi learn pad") { engine.armMIDILearn(for: .recallScene(padIndex), mode: .latch, label: "Scene \(padIndex + 1)") }
-            }
+        }
+        .contextMenu {
+            Button("save current scene here") { engine.captureCurrentScene(toPad: padIndex) }
+            Button("midi learn pad") { engine.armMIDILearn(for: .recallScene(padIndex), mode: .latch, label: "Scene \(keyCap)") }
         }
     }
 

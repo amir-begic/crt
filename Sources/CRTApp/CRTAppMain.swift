@@ -30,7 +30,15 @@ final class CRTAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
 
         engine.startEngine()
+        if Self.testKitRequested { engine.loadTestKit() }
         scheduleSnapshotIfRequested(of: window)
+    }
+
+    /// Development aid: `--test-kit` (or `CRT_TEST_KIT=1`) fills every clip, overlay, punch-in
+    /// and scene pad with generated test media, e.g. `open dist/CRT.app --args --test-kit`.
+    private static var testKitRequested: Bool {
+        CommandLine.arguments.contains("--test-kit")
+            || ProcessInfo.processInfo.environment["CRT_TEST_KIT"].map { !$0.isEmpty && $0 != "0" } == true
     }
 
     /// Development aid: `CRT_SNAPSHOT=/path/out.png` renders the Control Deck window to a PNG
