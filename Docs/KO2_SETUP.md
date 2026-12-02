@@ -33,10 +33,31 @@ Tap tempo, ×2 / ÷2 and phase nudge (+ / −) are in the Control Deck's top bar
 
 - **Velocity:** off by default on the K.O. II, which then sends every hit at velocity 100. Press **SHIFT + ERASE**, type **301** or **302** (the options are shown as `off`, `hi` and `lo`), then **ENTER**. With velocity on, hits range from about 40 to 125.
 - **What pressure does:** each punch-in uses it in its own way. **Code**, **Glyph**, **Tile** and **Type flash** change size (light = fine, hard = big), the **stutters** halve their slice on a hard press, **Slit-scan** reaches further back in time, and the rest scale their amount. Settings (⌘,) shows it per pad.
-- **Aftertouch:** the K.O. II doesn't send any. Holding and squeezing a pad, including its own punch-in FX, sends no poly or channel aftertouch and no CC, so the effect strength is set by how hard the pad is hit. `crt` handles `POLY AT` / `CHAN AT` from controllers that send it, and a Force Touch trackpad gives the same hold-and-squeeze control on the pad mirror.
+- **Aftertouch:** the K.O. II doesn't send any. Holding and squeezing a pad, including its own punch-in FX, sends no poly or channel aftertouch and no CC, so the effect strength is set by how hard the pad is hit. TE support confirmed this matches the EP-133 [MIDI implementation chart](https://teenage.engineering/guides/ep-133/system#14.1-midi-refrence), and a feature request for it is with their engineers (December 2026). `crt` handles `POLY AT` / `CHAN AT` from controllers that send it, and a Force Touch trackpad gives the same hold-and-squeeze control on the pad mirror.
 - **Knobs and fader:** the default mapping has `CC 12` → Macro X, `CC 13` → Macro Y and `CC 1` → crossfader. Check in the **MIDI log** what your knobs and fader actually send, and bind them with **MIDI Learn** if they differ.
 
-## 4. Troubleshooting
+## 4. Gig mode
+
+The K.O. II's **lock mode** ([guide §14.3](https://teenage.engineering/guides/ep-133/system#14.3-lock-mode)) keeps a mistake on stage from sticking. You can still change things while it's on, but nothing is saved to projects, patterns, scenes, pads or settings. Restarting the K.O. II undoes every change made while locked.
+
+**Before the show, unlocked:**
+
+Check that velocity is on (section 3) and that pad notes and channels match the table above. Make any changes now: anything you change while locked is lost when the K.O. II restarts.
+
+**At the show:**
+
+1. Hold **MAIN** while you power on the K.O. II. The screen shows `LOK` for about a second.
+2. In `crt`, import your clips, wait until every one has a thumbnail, then turn on **LIVE LOCK** in the Control Deck.
+3. If something goes wrong on the K.O. II mid-set (for example a pad re-assigned or a setting changed by accident), power it off and on again while holding **MAIN**. It comes back with the saved setup, and `crt` picks up the K.O. II again when it reconnects. Your `crt` mappings are saved on the Mac, so a K.O. II restart doesn't touch them.
+
+**Not yet tested:** TE's guide doesn't say whether lock mode changes what the K.O. II sends over MIDI. Try it once before the first gig. Power on locked, open the **midi log**, and check that these all still work:
+
+- pad notes, with velocity changing with how hard you hit
+- **FX** + pad punch-ins
+- `CC 12` / `CC 13` from the knobs and `CC 1` from the fader
+- switching pad groups
+
+## 5. Troubleshooting
 
 Open the Control Deck's **midi log** and press the pad.
 
