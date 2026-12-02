@@ -84,6 +84,13 @@ public struct MetalFrameUniforms {
     public var sourceKind: Int32 = 0
     public var sourceOpacity: Float = 1
     public var sourceBlendMode: Int32 = 0
+    public var sourceColorRange: Float = 1
+    public var sourceColorAR: Float = 0
+    public var sourceColorAG: Float = 0
+    public var sourceColorAB: Float = 0
+    public var sourceColorBR: Float = 0
+    public var sourceColorBG: Float = 0
+    public var sourceColorBB: Float = 0
 
     public init() {}
 }
@@ -399,6 +406,13 @@ public final class MetalRenderEngine: @unchecked Sendable {
         uniforms.sourceKind = params.sourceKind.rawValue
         uniforms.sourceOpacity = params.sourceOpacity
         uniforms.sourceBlendMode = params.sourceBlendMode.rawValue
+        uniforms.sourceColorRange = params.sourceColorRange
+        uniforms.sourceColorAR = params.sourceColorA.r
+        uniforms.sourceColorAG = params.sourceColorA.g
+        uniforms.sourceColorAB = params.sourceColorA.b
+        uniforms.sourceColorBR = params.sourceColorB.r
+        uniforms.sourceColorBG = params.sourceColorB.g
+        uniforms.sourceColorBB = params.sourceColorB.b
         uniforms.feedbackDecay = params.feedbackDecay
         uniforms.feedbackZoom = params.feedbackZoom
         uniforms.feedbackRotation = params.feedbackRotation

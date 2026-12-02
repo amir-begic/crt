@@ -276,6 +276,8 @@ public struct ControlDeckView: View {
                             title: { $0.displayName.lowercased() },
                             set: { mode in engine.commitPresetEdit { $0.shaderParams.sourceBlendMode = mode } })
                 fader("opacity", \.shaderParams.sourceOpacity, range: 0...1)
+                fader("color range", \.shaderParams.sourceColorRange, range: 0...1)
+                sourceColorsRow
 
                 LegendRule(title: "glitch")
                     .padding(.top, S.xs)
@@ -768,6 +770,44 @@ public struct ControlDeckView: View {
             range: range,
             onPreview: { v in engine.previewPresetEdit { $0[keyPath: keyPath] = v } },
             onCommit: { v in engine.commitPresetEdit { $0[keyPath: keyPath] = v } }
+        )
+    }
+
+    /// The plasma palette's two accent colors, with a reset to the original orange / cyan.
+    private var sourceColorsRow: some View {
+        HStack(spacing: S.s) {
+            Text("colors")
+                .font(T.legend)
+                .foregroundStyle(P.inkSecondary)
+                .frame(width: 104, alignment: .leading)
+            ColorPicker("color a", selection: sourceColorBinding(\.shaderParams.sourceColorA), supportsOpacity: false)
+                .labelsHidden()
+            ColorPicker("color b", selection: sourceColorBinding(\.shaderParams.sourceColorB), supportsOpacity: false)
+                .labelsHidden()
+            Button("reset") {
+                engine.commitPresetEdit {
+                    $0.shaderParams.sourceColorA = .plasmaOrange
+                    $0.shaderParams.sourceColorB = .plasmaCyan
+                }
+            }
+            .buttonStyle(.plain)
+            .font(T.legend)
+            .foregroundStyle(P.inkSecondary)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func sourceColorBinding(_ keyPath: WritableKeyPath<ShowPreset, PaletteColor>) -> Binding<Color> {
+        Binding(
+            get: {
+                let c = engine.preset[keyPath: keyPath]
+                return Color(.sRGB, red: Double(c.r), green: Double(c.g), blue: Double(c.b))
+            },
+            set: { color in
+                guard let ns = NSColor(color).usingColorSpace(.sRGB) else { return }
+                let picked = PaletteColor(r: Float(ns.redComponent), g: Float(ns.greenComponent), b: Float(ns.blueComponent))
+                engine.commitPresetEdit { $0[keyPath: keyPath] = picked }
+            }
         )
     }
 

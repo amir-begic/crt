@@ -63,6 +63,23 @@ public enum ProceduralGeneratorKind: Int32, Codable, CaseIterable, Sendable {
     }
 }
 
+/// An sRGB color (components 0...1), as chosen in a color picker. Shaders linearize it.
+public struct PaletteColor: Codable, Equatable, Sendable {
+    public var r: Float
+    public var g: Float
+    public var b: Float
+
+    public init(r: Float, g: Float, b: Float) {
+        self.r = r
+        self.g = g
+        self.b = b
+    }
+
+    /// The plasma family's original accent pair.
+    public static let plasmaOrange = PaletteColor(r: 0.9777, g: 0.5064, b: 0.3133)
+    public static let plasmaCyan = PaletteColor(r: 0.2478, g: 0.865, b: 0.9777)
+}
+
 /// Generative source layers (the plasma family). Unlike the glitch generators they draw their own
 /// image, blended over the decks before the overlay, so a glitch generator can process them.
 public enum SourceGeneratorKind: Int32, Codable, CaseIterable, Sendable {
@@ -73,6 +90,7 @@ public enum SourceGeneratorKind: Int32, Codable, CaseIterable, Sendable {
     case badSignal  = 4
     case meltField  = 5
     case corruptGradient = 6
+    case liquidChrome = 7
 
     public var displayName: String {
         switch self {
@@ -83,6 +101,7 @@ public enum SourceGeneratorKind: Int32, Codable, CaseIterable, Sendable {
         case .badSignal:  return "Bad Signal"
         case .meltField:  return "Melt Field"
         case .corruptGradient: return "Corrupt Gradient"
+        case .liquidChrome: return "Liquid Chrome"
         }
     }
 }
@@ -305,6 +324,13 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
     public var sourceKind: SourceGeneratorKind = .none
     public var sourceOpacity: Float = 1.0
     public var sourceBlendMode: OverlayBlendMode = .normal
+    /// How far the plasma palette's hue swings across the picture: 1 = full orange <-> cyan
+    /// sweep, 0 = a single tint at a time (still drifting once per bar).
+    public var sourceColorRange: Float = 1.0
+    /// The palette's two accent colors (sRGB). The field sweeps between them; the duotone at
+    /// color range 0 uses one of them per bar.
+    public var sourceColorA: PaletteColor = .plasmaOrange
+    public var sourceColorB: PaletteColor = .plasmaCyan
 
     // Overlays
     public var overlayOpacity: Float = 0.0
@@ -362,6 +388,9 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
         clean.sourceKind = sourceKind
         clean.sourceBlendMode = sourceBlendMode
         clean.sourceOpacity = 0
+        clean.sourceColorRange = sourceColorRange
+        clean.sourceColorA = sourceColorA
+        clean.sourceColorB = sourceColorB
         clean.proceduralKind = proceduralKind
         clean.proceduralBlendMode = proceduralBlendMode
         clean.masterDimmer = masterDimmer
@@ -533,6 +562,9 @@ extension MasterShaderParams {
         sourceKind = read(.sourceKind, sourceKind)
         sourceOpacity = read(.sourceOpacity, sourceOpacity)
         sourceBlendMode = read(.sourceBlendMode, sourceBlendMode)
+        sourceColorRange = read(.sourceColorRange, sourceColorRange)
+        sourceColorA = read(.sourceColorA, sourceColorA)
+        sourceColorB = read(.sourceColorB, sourceColorB)
         overlayOpacity = read(.overlayOpacity, overlayOpacity)
         overlayBlendMode = read(.overlayBlendMode, overlayBlendMode)
         proceduralKind = read(.proceduralKind, proceduralKind)

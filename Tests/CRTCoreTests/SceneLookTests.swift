@@ -60,6 +60,16 @@ import Testing
         #expect(on.gliding(to: off, t: 1) == off)
     }
 
+    @Test func glideBlendsThePaletteColors() {
+        let from = MasterShaderParams()
+        var to = MasterShaderParams()
+        to.sourceColorA = PaletteColor(r: 0, g: 1, b: 0)
+        let half = from.gliding(to: to, t: 0.5)
+        #expect(abs(half.sourceColorA.g - (PaletteColor.plasmaOrange.g + 1) / 2) < 1e-6)
+        #expect(abs(half.sourceColorA.r - PaletteColor.plasmaOrange.r / 2) < 1e-6)
+        #expect(half.sourceColorB == .plasmaCyan)
+    }
+
     @Test func scenesSaveRoutesAndOldScenesStillLoad() throws {
         // A scene saved before scenes held routes.
         let old = try JSONDecoder().decode(SceneSnapshot.self, from: JSONEncoder().encode(

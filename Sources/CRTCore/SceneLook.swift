@@ -40,7 +40,9 @@ extension MasterShaderParams {
     /// The continuous values that glide on a scene recall. Modes, kinds and switches change
     /// at the start of the glide.
     static let glidingValues: [WritableKeyPath<MasterShaderParams, Float>] = [
-        \.overlayOpacity, \.proceduralOpacity,
+        \.overlayOpacity, \.proceduralOpacity, \.sourceColorRange,
+        \.sourceColorA.r, \.sourceColorA.g, \.sourceColorA.b,
+        \.sourceColorB.r, \.sourceColorB.g, \.sourceColorB.b,
         \.feedbackDecay, \.feedbackZoom, \.feedbackRotation,
         \.crtIntensity, \.scanlineDensity, \.curvature, \.bloomAmount,
         \.glitchAmount, \.liquidWarp, \.chromaticAberration,
