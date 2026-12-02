@@ -102,6 +102,8 @@ public enum MIDIControlAction: Codable, Equatable, Hashable, Sendable {
     case toggleAutoReactivity
     /// Autopilot on/off. A note toggles it; a CC sets it (on at 64 and above).
     case toggleAutopilot
+    /// Drop all FX and go back to a clean picture (the clip keeps playing).
+    case cleanOutput
 }
 
 /// Single persisted MIDI Learn binding.
@@ -181,7 +183,7 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
     /// the field existed used layout 1 (wrong pad order, transport keys on Group D) and are
     /// migrated on load.
     public var midiPadLayout: Int = ShowPreset.currentMIDIPadLayout
-    public static let currentMIDIPadLayout = 3
+    public static let currentMIDIPadLayout = 4
     public static let defaultTypeFlashWords = ["crt", "louder", "again"]
 
     public init(
@@ -260,13 +262,15 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
         return list
     }
 
-    /// Group D keys that run a control instead of holding a scene: "." (pad 9) = autopilot.
-    /// "0" and ENTER (pads 10, 11) are reserved for further controls and stay scenes until then.
-    public static let groupDActionPads: [Int: MIDIControlAction] = [9: .toggleAutopilot]
+    /// Group D keys that run a control instead of holding a scene: "." (pad 9) = autopilot,
+    /// "0" (pad 10) = clean. ENTER (pad 11) is reserved for a further control and stays a
+    /// scene until then.
+    public static let groupDActionPads: [Int: MIDIControlAction] = [9: .toggleAutopilot, 10: .cleanOutput]
 
-    /// Layout 3 puts autopilot on Group D's "." key, which layout 2 had as scene 10. Only a
-    /// mapping that still has its default (scene 10 on note 72) changes.
-    static func migrateLayout2PadMappings(_ mappings: [MIDIMapping]) -> [MIDIMapping] {
+    /// Moves Group D control keys onto pads older layouts had as scenes (layout 3: autopilot
+    /// on "."; layout 4: clean on "0"). Only a mapping that still has its default (that scene
+    /// on that key's note) changes, and only if the control isn't mapped elsewhere already.
+    static func migrateGroupDActionPads(_ mappings: [MIDIMapping]) -> [MIDIMapping] {
         var migrated = mappings
         for (pad, action) in groupDActionPads {
             let note = ko2Note(base: 72, padIndex: pad)
@@ -369,8 +373,8 @@ extension ShowPreset {
         if midiPadLayout < 2 {
             midiMappings = Self.migrateLayout1PadMappings(midiMappings)
         }
-        if midiPadLayout < 3 {
-            midiMappings = Self.migrateLayout2PadMappings(midiMappings)
+        if midiPadLayout < 4 {
+            midiMappings = Self.migrateGroupDActionPads(midiMappings)
         }
         midiPadLayout = Self.currentMIDIPadLayout
         if punchInPads.count != 12 {

@@ -183,6 +183,17 @@ When you're busy at the decks, **autopilot** plays the punch-ins for you, in tim
 - **Visible:** while it's on, the key is lit, the preview gets an orange border (also the pop-out preview over fullscreen DJ software) and the pads light up as it plays them.
 - It needs music: with no audio signal it stays quiet. Settings are saved with the show preset.
 
+## Clean key
+
+When the picture gets messy mid-set, press **clean** (top bar, or **`0`** in group D on the K.O. II; right-click the key to bind another note or knob with MIDI Learn). In one press it:
+
+- drops every punch-in, held or played by autopilot,
+- turns the overlay off and fades the glitch generator out,
+- resets the CRT, feedback and warp amounts to their calm defaults,
+- pauses autopilot for four bars.
+
+The clip keeps playing and the beat keeps running, and the master dimmer, deck position and morph mode stay as they are, so it's never a blackout. The key flashes when it fires.
+
 ## Third-Party Fonts
 
 Both fonts are bundled unmodified in [`Sources/CRTUI/Resources/Fonts`](Sources/CRTUI/Resources/Fonts), each with its licence file, and are registered for the app process only at launch:

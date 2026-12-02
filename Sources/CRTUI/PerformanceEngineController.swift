@@ -38,6 +38,9 @@ public final class PerformanceEngineController: ObservableObject {
     @Published public var activePunchIns: [PunchInFXKind: Float] = [:]
     /// The scene pad last recalled or saved (lit in the Group D pad mirror).
     @Published public var activeScenePad: Int? = nil
+    /// True for a moment after the clean key fired (the key flashes).
+    @Published public private(set) var isCleanFlashing = false
+    private var cleanFlashToken = 0
     /// The preview is in its own floating window instead of the Control Deck.
     @Published public private(set) var isPreviewPoppedOut = false
     private var previewPanel: PreviewPopoutPanel?
@@ -81,6 +84,8 @@ public final class PerformanceEngineController: ObservableObject {
     }
 
     private let bridgeLock = OSAllocatedUnfairLock(initialState: RenderBridgeState())
+    /// Whether a CC bound to clean was last above the middle (fires on the upward crossing).
+    private let cleanCCWasHigh = OSAllocatedUnfairLock(initialState: false)
 
     /// Render-rate cap. On displays faster than this (e.g. 120 Hz ProMotion) the engine renders
     /// every Nth vsync instead of every one, keeping even frame pacing while halving GPU/CPU load.
@@ -288,6 +293,32 @@ public final class PerformanceEngineController: ObservableObject {
     public func setAutopilot(_ fx: PunchInFXKind, allowed: Bool) {
         commitPresetEdit { preset in
             if allowed { preset.autopilot.excluded.remove(fx) } else { preset.autopilot.excluded.insert(fx) }
+        }
+    }
+
+    // MARK: - Clean
+
+    /// The clean key: drops every punch-in (held or autopilot), turns the overlay off, resets
+    /// the look to calm defaults (`MasterShaderParams.cleaned()`) and pauses autopilot for four
+    /// bars. The clip keeps playing and the beat clock keeps running, so it isn't a blackout.
+    public func cleanOutput() {
+        bridgeLock.withLock { state in
+            state.activePunchIns.removeAll()
+            state.heldPadFX.removeAll()
+            state.autopilot.noteManualHit()
+        }
+        activePunchIns = [:]
+        if let overlay = activeOverlayPad { toggleOverlayPad(overlay) }
+        commitPresetEdit { $0.shaderParams = $0.shaderParams.cleaned() }
+        // The look no longer matches the last recalled scene.
+        activeScenePad = nil
+
+        isCleanFlashing = true
+        cleanFlashToken += 1
+        let token = cleanFlashToken
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            if self?.cleanFlashToken == token { self?.isCleanFlashing = false }
         }
     }
 
@@ -864,6 +895,17 @@ public final class PerformanceEngineController: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.commitPresetEdit { $0.shaderParams.autoEnergyReactivity.toggle() }
                 }
+            case .cleanOutput:
+                // A knob or fader fires once each time it crosses the middle upwards.
+                if event.kind == .controlChange {
+                    let high = event.value >= 0.5
+                    let crossedUp = cleanCCWasHigh.withLock { wasHigh in
+                        defer { wasHigh = high }
+                        return high && !wasHigh
+                    }
+                    guard crossedUp else { break }
+                }
+                Task { @MainActor [weak self] in self?.cleanOutput() }
             // A pad toggles autopilot; a knob or fader sets it (on from the middle up).
             case .toggleAutopilot:
                 let kind = event.kind

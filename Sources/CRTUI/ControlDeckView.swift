@@ -135,6 +135,7 @@ public struct ControlDeckView: View {
             .accessibilityLabel("phase nudge")
 
             autopilotKey
+            cleanKey
 
             KeyMenu(
                 legend: "clock",
@@ -548,12 +549,25 @@ public struct ControlDeckView: View {
             }
 
         case .d:
-            if ShowPreset.groupDActionPads[padIndex] == .toggleAutopilot {
-                autopilotPad(keyCap: keyCap)
-            } else {
-                scenePad(keyCap: keyCap, padIndex: padIndex)
+            switch ShowPreset.groupDActionPads[padIndex] {
+            case .toggleAutopilot: autopilotPad(keyCap: keyCap)
+            case .cleanOutput: cleanPad(keyCap: keyCap)
+            default: scenePad(keyCap: keyCap, padIndex: padIndex)
             }
         }
+    }
+
+    /// Group D "0" on the K.O. II: clean, flashes when it fires.
+    private func cleanPad(keyCap: String) -> some View {
+        PadKey(
+            keyCap: keyCap,
+            title: "clean",
+            subtitle: "drop all fx",
+            thumbnailPath: nil,
+            isEmpty: false,
+            state: engine.isCleanFlashing ? .lit : .idle
+        )
+        .onTapGesture { engine.cleanOutput() }
     }
 
     /// Group D "." on the K.O. II: autopilot on/off, lit while on.
@@ -607,6 +621,19 @@ public struct ControlDeckView: View {
         .fixedSize()
         .help("Autopilot: fire punch-in FX automatically to the music. Right-click for amount and MIDI Learn. K.O. II: group D \".\"")
         .contextMenu { autopilotMenu }
+    }
+
+    /// Drops every FX back to a clean picture; flashes when it fires.
+    private var cleanKey: some View {
+        Button("clean") { engine.cleanOutput() }
+            .buttonStyle(KeyButtonStyle(isLit: engine.isCleanFlashing, minWidth: 56))
+            .fixedSize()
+            .help("Clean: drop all punch-ins, the overlay and the glitch generator, and go back to calm settings. The clip keeps playing; autopilot pauses for four bars. K.O. II: group D \"0\"")
+            .contextMenu {
+                Button("midi learn clean") {
+                    engine.armMIDILearn(for: .cleanOutput, mode: .toggle, label: "Clean")
+                }
+            }
     }
 
     @ViewBuilder
