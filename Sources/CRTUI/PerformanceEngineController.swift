@@ -58,6 +58,11 @@ public final class PerformanceEngineController: ObservableObject {
 
     @Published public var availableScreens: [NSScreen] = NSScreen.screens
     @Published public var selectedOutputScreenIndex: Int? = nil
+    /// The physical display the output was opened on. Kept while it's unplugged, so the output
+    /// comes back on that same display when it's replugged.
+    @Published public private(set) var selectedOutputDisplayID: CGDirectDisplayID? = nil
+    /// True while the chosen output display is unplugged (the deck shows `out: wait`).
+    @Published public private(set) var isWaitingForOutputDisplay = false
     @Published public var isLiveLocked: Bool = false
     @Published public var importStatusMessage: String? = nil
 
@@ -235,14 +240,17 @@ public final class PerformanceEngineController: ObservableObject {
 
     public func openHDMIOutput(onScreenIndex index: Int?) {
         selectedOutputScreenIndex = index
+        isWaitingForOutputDisplay = false
         closeHDMIOutput()
 
         guard let idx = index, idx >= 0, idx < NSScreen.screens.count else {
+            selectedOutputDisplayID = nil
             startDisplayLink(displayID: CGMainDisplayID())
             return
         }
 
         let targetScreen = NSScreen.screens[idx]
+        selectedOutputDisplayID = Self.displayID(for: targetScreen)
         let frame = targetScreen.frame
 
         let window = NSWindow(
@@ -410,17 +418,47 @@ public final class PerformanceEngineController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.availableScreens = NSScreen.screens
-                // Auto-reattach HDMI fullscreen cleanly if cable bumped or replugged mid-set
-                if let idx = self.selectedOutputScreenIndex {
-                    if idx < self.availableScreens.count {
-                        self.openHDMIOutput(onScreenIndex: idx)
-                    } else if self.availableScreens.count > 1 {
-                        self.openHDMIOutput(onScreenIndex: 1)
-                    } else {
-                        self.closeHDMIOutput()
-                    }
-                }
+                self.screensChanged()
             }
+        }
+    }
+
+    /// What to do with the output after the screen list changed.
+    enum OutputRecovery: Equatable {
+        /// No output chosen: nothing to do.
+        case none
+        /// The chosen display is present (maybe at a new position): reopen it there.
+        case reopen(index: Int)
+        /// The chosen display is gone: close the output, keep rendering on the built-in display,
+        /// and wait for that same display to come back.
+        case waitForDisplay
+    }
+
+    /// Matches the output by physical display ID, never by position: after a replug or with
+    /// several screens, the old index can point at another screen, even the MacBook's own.
+    static func outputRecovery(wanted: CGDirectDisplayID?, screens: [CGDirectDisplayID?]) -> OutputRecovery {
+        guard let wanted else { return .none }
+        if let index = screens.firstIndex(of: wanted) { return .reopen(index: index) }
+        return .waitForDisplay
+    }
+
+    /// Cable bumped, replugged, or the arrangement changed mid-set.
+    private func screensChanged() {
+        let ids = availableScreens.map { Self.displayID(for: $0) }
+        switch Self.outputRecovery(wanted: selectedOutputDisplayID, screens: ids) {
+        case .none:
+            break
+        case .reopen(let index):
+            openHDMIOutput(onScreenIndex: index)
+        case .waitForDisplay:
+            // Screen changes often arrive in bursts; only switch the render loop once.
+            guard !isWaitingForOutputDisplay else { return }
+            closeHDMIOutput()
+            selectedOutputScreenIndex = nil
+            isWaitingForOutputDisplay = true
+            // The display link may be bound to the display that just vanished; if it stops
+            // firing, rendering, the preview and MIDI handling all stop with it.
+            startDisplayLink(displayID: CGMainDisplayID())
         }
     }
 
