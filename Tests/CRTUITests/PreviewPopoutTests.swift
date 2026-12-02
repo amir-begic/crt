@@ -11,7 +11,7 @@ import Testing
         let engine = PerformanceEngineController()
         defer { engine.dockPreview() }
 
-        engine.popOutPreview()
+        engine.popOutPreview(show: false)   // checked without flashing a window on screen
         #expect(engine.isPreviewPoppedOut)
         let panel = try #require(Mirror(reflecting: engine).descendant("previewPanel") as? PreviewPopoutPanel)
 
