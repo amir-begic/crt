@@ -91,6 +91,7 @@ public struct MetalFrameUniforms {
     public var sourceColorBR: Float = 0
     public var sourceColorBG: Float = 0
     public var sourceColorBB: Float = 0
+    public var typeFlashUnderText: Float = 0
 
     public init() {}
 }
@@ -503,6 +504,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
         uniforms.slitScanDepth = params.slitScanDepth
         uniforms.typeFlashAmount = params.typeFlashAmount
         uniforms.typeFlashSize = params.typeFlashSize
+        uniforms.typeFlashUnderText = params.typeFlashUnderText
 
         // This frame goes into the next history slice (written below, before the scene punch-ins).
         historyNewest = (historyNewest + 1) % Self.historyCapacity
@@ -556,14 +558,17 @@ public final class MetalRenderEngine: @unchecked Sendable {
             enc.endEncoding()
         }
 
-        // Pass 2c: Scene punch-ins (TILE, SLIT-SCAN) -> preFXTexture, only while active
+        // Pass 2c: Scene punch-ins (TILE, SLIT-SCAN, and TYPE FLASH when it goes under GLYPH/CODE)
+        // -> preFXTexture, only while active
         var masterScene: MTLTexture = nextFeedback
-        if params.tileCount > 1.01 || params.slitScanDepth > 0.5,
+        if params.tileCount > 1.01 || params.slitScanDepth > 0.5
+            || (params.typeFlashUnderText > 0.5 && params.typeFlashAmount > 0.001),
            let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: preFXTexture) {
             enc.setRenderPipelineState(preFXPipeline)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalFrameUniforms>.stride, index: 0)
             enc.setFragmentTexture(nextFeedback, index: 0)
             enc.setFragmentTexture(historyTexture, index: 1)
+            enc.setFragmentTexture(typeAtlas.texture, index: 2)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
             masterScene = preFXTexture

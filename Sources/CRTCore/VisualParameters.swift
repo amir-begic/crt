@@ -378,6 +378,9 @@ public struct MasterShaderParams: Codable, Equatable, Sendable {
     public var slitScanDepth: Float = 0.0        // SLIT-SCAN bottom-row delay in frames (0 = off)
     public var typeFlashAmount: Float = 0.0      // TYPE FLASH on/off
     public var typeFlashSize: Float = 0.6        // TYPE FLASH word width / screen width
+    /// 1 = TYPE FLASH is drawn into the picture before GLYPH/CODE (it was pressed first), so the
+    /// words turn into glyphs too; 0 = on top of everything. Set per frame from the press order.
+    public var typeFlashUnderText: Float = 0.0
     public var strobeIntensity: Float = 0.0
     public var hueFlipAmount: Float = 0.0        // HUE FLIP punch-in: complementary colours, same luminance
     public var zoomPunch: Float = 0.0

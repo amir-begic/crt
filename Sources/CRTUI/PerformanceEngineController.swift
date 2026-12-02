@@ -74,6 +74,9 @@ public final class PerformanceEngineController: ObservableObject {
         var crossfadeCurrent: Float = 0.0
         var autoTransitionBeats: Double = 1.0
         var activePunchIns: [PunchInFXKind: Float] = [:]
+        /// When each active punch-in (held or autopilot) started, as a running count, so effects
+        /// can stack in the order they were pressed (TYPE FLASH under or over GLYPH/CODE).
+        var punchInOrder = PunchInPressOrder()
         /// Effect each held Group C pad started, so a note-off releases exactly that effect even
         /// if the pad was reassigned while held.
         var heldPadFX: [Int: PunchInFXKind] = [:]
@@ -809,7 +812,7 @@ public final class PerformanceEngineController: ObservableObject {
         // Under the lock: only advance the crossfade and copy the inputs (a small struct plus
         // copy-on-write arrays/dictionaries). The evaluation runs after the lock is released, so
         // main-thread edits never wait on it.
-        let (baseParams, routes, punchIns, speedMult, lookAction) = bridgeLock.withLock { state in
+        let (baseParams, routes, punchIns, speedMult, lookAction, typeUnderText) = bridgeLock.withLock { state in
             // Autopilot decides on the beat grid; its hit joins the manual punch-ins (a manual
             // hit of the same effect wins).
             state.autopilot.step(beat: beat, audio: audio, settings: state.preset.autopilot,
@@ -824,6 +827,8 @@ public final class PerformanceEngineController: ObservableObject {
             if let auto = state.autopilot.active, punchIns[auto.fx] == nil {
                 punchIns[auto.fx] = auto.strength
             }
+            state.punchInOrder.update(active: punchIns.keys)
+            let typeUnderText = state.punchInOrder.typeFlashUnderText(active: punchIns)
             let step: Float = 0.08 // ~12 frames smooth transition at 60 Hz
             if abs(state.crossfadeTarget - state.crossfadeCurrent) > 0.002 {
                 state.crossfadeCurrent += (state.crossfadeTarget - state.crossfadeCurrent) * step
@@ -836,7 +841,7 @@ public final class PerformanceEngineController: ObservableObject {
                 if t >= 1 { state.sceneGlide = nil } else { params = glide.from.gliding(to: params, t: t) }
             }
             params.crossfader = state.crossfadeCurrent
-            return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier, lookAction)
+            return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier, lookAction, typeUnderText)
         }
 
         // Clip/scene autopilot: it decides on beat 1 of a bar, so a clip switches right away.
@@ -849,7 +854,8 @@ public final class PerformanceEngineController: ObservableObject {
             break
         }
 
-        let finalParams = baseParams.evaluated(audio: audio, beat: beat, routes: routes, activePunchIns: punchIns)
+        var finalParams = baseParams.evaluated(audio: audio, beat: beat, routes: routes, activePunchIns: punchIns)
+        finalParams.typeFlashUnderText = typeUnderText ? 1 : 0
         // Pressure picks the slice length; with both stutter pads held, the shorter slice wins.
         let stutterDiv = punchIns
             .compactMap { fx, pressure in fx.stutterDivision(pressure: pressure) }

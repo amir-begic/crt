@@ -84,6 +84,7 @@ struct FrameUniforms {
     float sourceColorBR;    // plasma palette accent B (sRGB)
     float sourceColorBG;
     float sourceColorBB;
+    float typeFlashUnderText; // 1 = TYPE FLASH drawn into the scene, under GLYPH/CODE
 };
 
 struct VertexOut {
@@ -972,6 +973,34 @@ fragment float4 history_copy_fragment(
 }
 
 // Reshapes the scene before the master FX, so CODE, GLYPH, RGB split etc. act on the result.
+// TYPE FLASH: one word per beat from the atlas, slamming in big and snapping to size, jittering
+// on 16ths, with hot-pink / cyan offset copies behind it.
+static inline float3 applyTypeFlash(
+    float3 col, float2 fragPx, constant FrameUniforms& u, texture2d_array<float> typeAtlas, sampler linSamp
+) {
+    if (u.typeFlashAmount <= 0.001 || u.typeWordCount <= 0) {
+        return col;
+    }
+    float beat = max(u.beatPosition, 0.0);
+    uint word = uint(floor(beat)) % uint(u.typeWordCount);
+    float slam = 1.0 + 0.35 * exp(-fract(beat) * 10.0);
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    float2 size = float2(u.typeFlashSize * res.x * slam, 0.0);
+    size.y = size.x * 0.25;   // atlas slices are 4:1
+    float2 jitter = (hash22(float2(floor(beat * 4.0), 7.0)) - 0.5) * res.y * 0.012;
+    float2 tuv = (fragPx - (res * 0.5 - size * 0.5 + jitter)) / size;
+    if (all(tuv >= 0.0) && all(tuv <= 1.0)) {
+        float2 off = float2(0.006, 0.0);
+        float a = typeAtlas.sample(linSamp, tuv, word).r;
+        float ap = typeAtlas.sample(linSamp, tuv + off, word).r;
+        float ac = typeAtlas.sample(linSamp, tuv - off, word).r;
+        col = mix(col, srgbToLinear(float3(1.0, 0.122, 0.557)) * 1.2, ap * 0.9 * u.typeFlashAmount);
+        col = mix(col, srgbToLinear(float3(0.094, 0.906, 1.0)) * 1.2, ac * 0.9 * u.typeFlashAmount);
+        col = mix(col, float3(1.3), a * u.typeFlashAmount);
+    }
+    return col;
+}
+
 // TILE: the image repeats as an n×n grid; on alternate beats odd rows slide half a tile sideways
 // and odd columns half a tile down, a few tiles mirror per bar, with thin dark gaps.
 // SLIT-SCAN: each row comes from a slightly earlier frame (top live, bottom oldest), so motion
@@ -980,7 +1009,8 @@ fragment float4 punch_prefx_fragment(
     VertexOut in [[stage_in]],
     constant FrameUniforms& u [[buffer(0)]],
     texture2d<float> sceneTex [[texture(0)]],
-    texture2d_array<float> history [[texture(1)]]
+    texture2d_array<float> history [[texture(1)]],
+    texture2d_array<float> typeAtlas [[texture(2)]]
 ) {
     constexpr sampler linSamp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
@@ -1019,7 +1049,12 @@ fragment float4 punch_prefx_fragment(
         col = mix(col, past, saturate(delay));
     }
 
-    return float4(col * gap, 1.0);
+    col *= gap;
+    // TYPE FLASH pressed before GLYPH/CODE: into the picture, so they turn the words into glyphs.
+    if (u.typeFlashUnderText > 0.5) {
+        col = applyTypeFlash(col, in.position.xy, u, typeAtlas, linSamp);
+    }
+    return float4(col, 1.0);
 }
 
 fragment float4 master_fx_fragment(
@@ -1089,26 +1124,10 @@ fragment float4 master_fx_fragment(
         col = mix(col, asciiCode(in.position.xy, u, sceneTex, linSamp), u.codeAmount);
     }
 
-    // 7c. TYPE FLASH: one word per beat from the atlas, slamming in big and snapping to size,
-    //     jittering on 16ths, with hot-pink / cyan offset copies behind it.
-    if (u.typeFlashAmount > 0.001 && u.typeWordCount > 0) {
-        float beat = max(u.beatPosition, 0.0);
-        uint word = uint(floor(beat)) % uint(u.typeWordCount);
-        float slam = 1.0 + 0.35 * exp(-fract(beat) * 10.0);
-        float2 res = float2(u.resolutionX, u.resolutionY);
-        float2 size = float2(u.typeFlashSize * res.x * slam, 0.0);
-        size.y = size.x * 0.25;   // atlas slices are 4:1
-        float2 jitter = (hash22(float2(floor(beat * 4.0), 7.0)) - 0.5) * res.y * 0.012;
-        float2 tuv = (in.position.xy - (res * 0.5 - size * 0.5 + jitter)) / size;
-        if (all(tuv >= 0.0) && all(tuv <= 1.0)) {
-            float2 off = float2(0.006, 0.0);
-            float a = typeAtlas.sample(linSamp, tuv, word).r;
-            float ap = typeAtlas.sample(linSamp, tuv + off, word).r;
-            float ac = typeAtlas.sample(linSamp, tuv - off, word).r;
-            col = mix(col, srgbToLinear(float3(1.0, 0.122, 0.557)) * 1.2, ap * 0.9 * u.typeFlashAmount);
-            col = mix(col, srgbToLinear(float3(0.094, 0.906, 1.0)) * 1.2, ac * 0.9 * u.typeFlashAmount);
-            col = mix(col, float3(1.3), a * u.typeFlashAmount);
-        }
+    // 7c. TYPE FLASH on top of everything, unless it was pressed before GLYPH/CODE: then the
+    //     scene pass already drew it into the picture, so the words came out as glyphs too.
+    if (u.typeFlashUnderText < 0.5) {
+        col = applyTypeFlash(col, in.position.xy, u, typeAtlas, linSamp);
     }
 
     // 8. Analog CRT Scanlines, RGB Aperture Grille, Hum Bar & Vignette
