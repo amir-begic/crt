@@ -46,7 +46,7 @@ extension MasterShaderParams {
         \.feedbackDecay, \.feedbackZoom, \.feedbackRotation,
         \.crtIntensity, \.scanlineDensity, \.curvature, \.bloomAmount,
         \.glitchAmount, \.liquidWarp, \.chromaticAberration,
-        \.glyphAmount, \.codeAmount, \.codeCellScale, \.glyphCellScale,
+        \.glyphAmount, \.codeAmount, \.codeCellScale, \.glyphCellScale, \.segmentAmount, \.segmentCellScale, \.xrayAmount, \.xraySmear,
         \.tileCount, \.slitScanDepth, \.typeFlashAmount, \.typeFlashSize,
         \.strobeIntensity, \.hueFlipAmount, \.zoomPunch,
         \.macroX, \.macroY, \.masterDimmer, \.crossfader,

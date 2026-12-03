@@ -140,6 +140,6 @@ import Testing
             Self.dump(frame, name: "code-scale-\(Int(PunchInFXKind.codeCellScale(pressure: pressure)))")
         }
         #expect(PunchInFXKind.codeCellScale(pressure: 1.0) == 16)
-        #expect(PunchInFXKind.codeCellScale(pressure: 0.3) == 2)
+        #expect(PunchInFXKind.codeCellScale(pressure: 0.3) == 1)
     }
 }

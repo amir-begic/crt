@@ -240,6 +240,16 @@ public struct ControlDeckView: View {
                     engine.openHDMIOutput(onScreenIndex: idx)
                 }
             }
+            Divider()
+            Picker("resolution", selection: Binding(
+                get: { engine.outputResolution },
+                set: { engine.setOutputResolution($0) }
+            )) {
+                ForEach(OutputResolution.allCases, id: \.self) { res in
+                    Text(res == .p1080 ? "\(res.rawValue) (default)" : res.rawValue).tag(res)
+                }
+            }
+            .pickerStyle(.menu)
         } label: {
             KeyMenuLabel(
                 legend: "out",
@@ -251,7 +261,7 @@ public struct ControlDeckView: View {
         }
         .help(engine.isWaitingForOutputDisplay
               ? "The output display was unplugged. CRT keeps running and reopens the output when the same display is plugged back in."
-              : "Fullscreen output display")
+              : "Fullscreen output display and render resolution (never above the display's own; higher is sharper but costs the GPU more — watch the ms readout)")
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)

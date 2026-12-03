@@ -46,6 +46,7 @@ public final class PerformanceEngineController: ObservableObject {
     private var previewPanel: PreviewPopoutPanel?
     private var previewPanelCloseObserver: NSObjectProtocol?
     private static let previewPoppedOutKey = "previewPoppedOut"
+    static let outputResolutionKey = "outputResolution"
 
     /// 30 Hz meters & MIDI monitor, isolated so they don't invalidate the whole Control Deck.
     public let monitor = LiveMonitorModel()
@@ -58,6 +59,11 @@ public final class PerformanceEngineController: ObservableObject {
 
     @Published public var availableScreens: [NSScreen] = NSScreen.screens
     @Published public var selectedOutputScreenIndex: Int? = nil
+    /// Render resolution for the output (and preview). Saved on this Mac, not in presets: it
+    /// depends on the display and the GPU. Never higher than the output display itself.
+    @Published public private(set) var outputResolution: OutputResolution =
+        UserDefaults.standard.string(forKey: PerformanceEngineController.outputResolutionKey)
+            .flatMap(OutputResolution.init(rawValue:)) ?? .p1080
     /// The physical display the output was opened on. Kept while it's unplugged, so the output
     /// comes back on that same display when it's replugged.
     @Published public private(set) var selectedOutputDisplayID: CGDirectDisplayID? = nil
@@ -74,6 +80,9 @@ public final class PerformanceEngineController: ObservableObject {
         var crossfadeCurrent: Float = 0.0
         var autoTransitionBeats: Double = 1.0
         var activePunchIns: [PunchInFXKind: Float] = [:]
+        /// When each active punch-in (held or autopilot) started, as a running count, so effects
+        /// can stack in the order they were pressed (TYPE FLASH under or over GLYPH/CODE).
+        var punchInOrder = PunchInPressOrder()
         /// Effect each held Group C pad started, so a note-off releases exactly that effect even
         /// if the pad was reassigned while held.
         var heldPadFX: [Int: PunchInFXKind] = [:]
@@ -281,10 +290,28 @@ public final class PerformanceEngineController: ObservableObject {
 
         // Lock CVDisplayLink directly to the external HDMI display refresh rate
         let displayID = Self.displayID(for: targetScreen) ?? CGMainDisplayID()
-        let pixelW = Int(frame.width * targetScreen.backingScaleFactor)
-        let pixelH = Int(frame.height * targetScreen.backingScaleFactor)
-        renderEngine.setRenderResolution(width: min(pixelW, 1920), height: min(pixelH, 1080))
+        applyOutputResolution()
         startDisplayLink(displayID: displayID)
+    }
+
+    public func setOutputResolution(_ resolution: OutputResolution) {
+        outputResolution = resolution
+        UserDefaults.standard.set(resolution.rawValue, forKey: Self.outputResolutionKey)
+        applyOutputResolution()
+    }
+
+    /// Renders at the chosen resolution, in the output display's shape, never above its pixels.
+    private func applyOutputResolution() {
+        let size: (width: Int, height: Int)
+        if let window = hdmiWindow, let screen = window.screen {
+            size = outputResolution.renderSize(
+                displayWidth: Int(window.frame.width * screen.backingScaleFactor),
+                displayHeight: Int(window.frame.height * screen.backingScaleFactor)
+            )
+        } else {
+            size = (outputResolution.width, outputResolution.height)
+        }
+        renderEngine.setRenderResolution(width: size.width, height: size.height)
     }
 
     // MARK: - Autopilot
@@ -809,7 +836,7 @@ public final class PerformanceEngineController: ObservableObject {
         // Under the lock: only advance the crossfade and copy the inputs (a small struct plus
         // copy-on-write arrays/dictionaries). The evaluation runs after the lock is released, so
         // main-thread edits never wait on it.
-        let (baseParams, routes, punchIns, speedMult, lookAction) = bridgeLock.withLock { state in
+        let (baseParams, routes, punchIns, speedMult, lookAction, typeUnderText) = bridgeLock.withLock { state in
             // Autopilot decides on the beat grid; its hit joins the manual punch-ins (a manual
             // hit of the same effect wins).
             state.autopilot.step(beat: beat, audio: audio, settings: state.preset.autopilot,
@@ -824,6 +851,8 @@ public final class PerformanceEngineController: ObservableObject {
             if let auto = state.autopilot.active, punchIns[auto.fx] == nil {
                 punchIns[auto.fx] = auto.strength
             }
+            state.punchInOrder.update(active: punchIns.keys)
+            let typeUnderText = state.punchInOrder.typeFlashUnderText(active: punchIns)
             let step: Float = 0.08 // ~12 frames smooth transition at 60 Hz
             if abs(state.crossfadeTarget - state.crossfadeCurrent) > 0.002 {
                 state.crossfadeCurrent += (state.crossfadeTarget - state.crossfadeCurrent) * step
@@ -836,7 +865,7 @@ public final class PerformanceEngineController: ObservableObject {
                 if t >= 1 { state.sceneGlide = nil } else { params = glide.from.gliding(to: params, t: t) }
             }
             params.crossfader = state.crossfadeCurrent
-            return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier, lookAction)
+            return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier, lookAction, typeUnderText)
         }
 
         // Clip/scene autopilot: it decides on beat 1 of a bar, so a clip switches right away.
@@ -849,7 +878,8 @@ public final class PerformanceEngineController: ObservableObject {
             break
         }
 
-        let finalParams = baseParams.evaluated(audio: audio, beat: beat, routes: routes, activePunchIns: punchIns)
+        var finalParams = baseParams.evaluated(audio: audio, beat: beat, routes: routes, activePunchIns: punchIns)
+        finalParams.typeFlashUnderText = typeUnderText ? 1 : 0
         // Pressure picks the slice length; with both stutter pads held, the shorter slice wins.
         let stutterDiv = punchIns
             .compactMap { fx, pressure in fx.stutterDivision(pressure: pressure) }

@@ -91,6 +91,11 @@ public struct MetalFrameUniforms {
     public var sourceColorBR: Float = 0
     public var sourceColorBG: Float = 0
     public var sourceColorBB: Float = 0
+    public var typeFlashUnderText: Float = 0
+    public var segmentAmount: Float = 0
+    public var segmentCellScale: Float = 2
+    public var xrayAmount: Float = 0
+    public var xraySmear: Float = 0
 
     public init() {}
 }
@@ -376,11 +381,23 @@ public final class MetalRenderEngine: @unchecked Sendable {
         layerLock.withLockUnchecked { $0.preview }
     }
 
+    /// Asks for a new render size. Called from the main thread; the render thread swaps its
+    /// textures at the start of its next frame, so a frame in flight never loses them.
     public func setRenderResolution(width: Int, height: Int) {
         let clampedW = min(max(width, 640), 3840)
         let clampedH = min(max(height, 360), 2160)
-        guard clampedW != renderWidth || clampedH != renderHeight else { return }
-        allocateRenderTargets(width: clampedW, height: clampedH)
+        pendingRenderSize.withLock { $0 = (clampedW, clampedH) }
+    }
+
+    private let pendingRenderSize = OSAllocatedUnfairLock<(width: Int, height: Int)?>(initialState: nil)
+
+    private func applyPendingRenderSize() {
+        guard let size = pendingRenderSize.withLock({ p -> (width: Int, height: Int)? in
+            defer { p = nil }
+            return p
+        }) else { return }
+        guard size.width != renderWidth || size.height != renderHeight else { return }
+        allocateRenderTargets(width: size.width, height: size.height)
     }
 
     /// Executes one full frame of the 16-bit HDR render graph inside a single `MTLCommandBuffer`.
@@ -394,6 +411,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
         deckBBuffer: CVPixelBuffer?,
         overlayBuffer: CVPixelBuffer?
     ) {
+        applyPendingRenderSize()
         // Count frames over ~0.5 s windows: a stable, true frame rate rather than an average
         // of per-frame intervals, which jitter with every scheduling hiccup.
         let frameStart = ProcessInfo.processInfo.systemUptime
@@ -503,6 +521,11 @@ public final class MetalRenderEngine: @unchecked Sendable {
         uniforms.slitScanDepth = params.slitScanDepth
         uniforms.typeFlashAmount = params.typeFlashAmount
         uniforms.typeFlashSize = params.typeFlashSize
+        uniforms.typeFlashUnderText = params.typeFlashUnderText
+        uniforms.segmentAmount = params.segmentAmount
+        uniforms.segmentCellScale = params.segmentCellScale
+        uniforms.xrayAmount = params.xrayAmount
+        uniforms.xraySmear = params.xraySmear
 
         // This frame goes into the next history slice (written below, before the scene punch-ins).
         historyNewest = (historyNewest + 1) % Self.historyCapacity
@@ -556,14 +579,17 @@ public final class MetalRenderEngine: @unchecked Sendable {
             enc.endEncoding()
         }
 
-        // Pass 2c: Scene punch-ins (TILE, SLIT-SCAN) -> preFXTexture, only while active
+        // Pass 2c: Scene punch-ins (TILE, SLIT-SCAN, and TYPE FLASH when it goes under GLYPH/CODE)
+        // -> preFXTexture, only while active
         var masterScene: MTLTexture = nextFeedback
-        if params.tileCount > 1.01 || params.slitScanDepth > 0.5,
+        if params.tileCount > 1.01 || params.slitScanDepth > 0.5
+            || (params.typeFlashUnderText > 0.5 && params.typeFlashAmount > 0.001),
            let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: preFXTexture) {
             enc.setRenderPipelineState(preFXPipeline)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalFrameUniforms>.stride, index: 0)
             enc.setFragmentTexture(nextFeedback, index: 0)
             enc.setFragmentTexture(historyTexture, index: 1)
+            enc.setFragmentTexture(typeAtlas.texture, index: 2)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
             masterScene = preFXTexture

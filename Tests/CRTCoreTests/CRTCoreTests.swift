@@ -103,10 +103,13 @@ import Testing
     @Test func punchInPressureBehaviours() {
         // Code: six whole-pixel sizes up to 16 (≈ 20 characters across at 1080p).
         #expect(PunchInFXKind.codeCellScale(pressure: 0) == 1)
-        #expect(PunchInFXKind.codeCellScale(pressure: 0.3) == 2)
+        #expect(PunchInFXKind.codeCellScale(pressure: 0.3) == 1)    // a light K.O. II press: finest
+        #expect(PunchInFXKind.codeCellScale(pressure: 0.45) == 2)
+        #expect(PunchInFXKind.codeCellScale(pressure: 0.99) == 16)
         #expect(PunchInFXKind.codeCellScale(pressure: 1) == 16)
-        // Glyph: sizes 1...8.
-        #expect(PunchInFXKind.glyphCellScale(pressure: 0.3) == 2)
+        // Glyph: sizes 1...8, light presses finest.
+        #expect(PunchInFXKind.glyphCellScale(pressure: 0.3) == 1)
+        #expect(PunchInFXKind.glyphCellScale(pressure: 0.45) == 2)
         #expect(PunchInFXKind.glyphCellScale(pressure: 1) == 8)
         let glyph = MasterShaderParams().evaluated(audio: .zero, beat: .initial, routes: [], activePunchIns: [.glyph: 1])
         #expect(glyph.glyphAmount == 1 && glyph.glyphCellScale == 8)

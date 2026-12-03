@@ -84,6 +84,11 @@ struct FrameUniforms {
     float sourceColorBR;    // plasma palette accent B (sRGB)
     float sourceColorBG;
     float sourceColorBB;
+    float typeFlashUnderText; // 1 = TYPE FLASH drawn into the scene, under GLYPH/CODE/SEGMENT
+    float segmentAmount;      // SEGMENT punch-in: 0 = off, 1 = full segment display
+    float segmentCellScale;   // SEGMENT cell size at 1080p (1 = 12x20 px)
+    float xrayAmount;         // X-RAY punch-in: 0 = off, 1 = full negative
+    float xraySmear;          // X-RAY smear length, fraction of the screen height
 };
 
 struct VertexOut {
@@ -960,6 +965,151 @@ static inline float3 asciiCode(
     return mix(float3(1.0), hue, 0.75) * brightness;
 }
 
+
+// MARK: - X-RAY punch-in
+
+// A bright black-and-white negative: texture sharpened so surfaces look etched, then smeared
+// along a diagonal (longer on kicks and drops) and inverted with the tones pushed towards white,
+// like a scanned photo negative with motion streaks.
+static inline float3 xrayNegative(float2 uv, constant FrameUniforms& u, texture2d<float> sceneTex, sampler s) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    float aspect = res.x / max(res.y, 1.0);
+    float l = pow(saturate(luminance(sceneTex.sample(s, uv).rgb)), 1.0 / 2.2);
+
+    // Etched texture: unsharp mask against a small blur.
+    float2 px = 2.5 / res;
+    float blur = 0.0;
+    blur += pow(saturate(luminance(sceneTex.sample(s, uv + float2( px.x, 0.0)).rgb)), 1.0 / 2.2);
+    blur += pow(saturate(luminance(sceneTex.sample(s, uv + float2(-px.x, 0.0)).rgb)), 1.0 / 2.2);
+    blur += pow(saturate(luminance(sceneTex.sample(s, uv + float2(0.0,  px.y)).rgb)), 1.0 / 2.2);
+    blur += pow(saturate(luminance(sceneTex.sample(s, uv + float2(0.0, -px.y)).rgb)), 1.0 / 2.2);
+    blur *= 0.25;
+    float etched = saturate(l + (l - blur) * 2.2);
+
+    // Diagonal smear (down-right), trailing the brightest of what it passes over.
+    float len = u.xraySmear * (1.0 + u.kickOnset * 0.8 + u.dropImpulse * 1.2);
+    float2 dir = normalize(float2(1.0, 0.75)) * float2(1.0 / aspect, 1.0) * len;
+    float jitter = hash12(floor(uv * res / float2(1.0, 3.0)));   // streaky, not smooth
+    float smear = 0.0;
+    float smearMax = 0.0;
+    for (int i = 1; i <= 8; i++) {
+        float t = (float(i) - jitter) / 8.0;
+        float v = pow(saturate(luminance(sceneTex.sample(s, uv - dir * t).rgb)), 1.0 / 2.2);
+        smear += v;
+        smearMax = max(smearMax, v * (1.0 - t * 0.6));
+    }
+    smear /= 8.0;
+    float v = mix(etched, max(etched, smearMax), 0.45);
+    v = mix(v, smear, 0.2);
+
+    // Negative, pushed high-key: darks become white, brights become mid grey to black.
+    float n = 1.0 - v;
+    n = pow(saturate(n), 0.65);
+    n = saturate((n - 0.08) * 1.12);
+    return srgbToLinear(float3(n));
+}
+
+// MARK: - SEGMENT punch-in: 14-segment display
+
+// Distance (in character units) to a display segment from a to b with half-thickness t: a bar
+// with pointed ends, like the segments of a K.O. II-style alphanumeric LCD.
+static inline float segmentDistance(float2 p, float2 a, float2 b, float t) {
+    float2 dir = b - a;
+    float len = length(dir);
+    dir /= max(len, 1e-4);
+    float2 q = p - (a + b) * 0.5;
+    float along = abs(dot(q, dir));
+    float across = abs(dot(q, float2(-dir.y, dir.x)));
+    return across + max(along - len * 0.5 + t, 0.0) - t;
+}
+
+// The image as a wall of 14-segment display characters: white segments on a black panel, unlit
+// segments still faintly visible. Each segment lights from the picture's brightness under it,
+// nudged towards edges (brighter than the cell around it), filling like a real display: middle
+// bars first, then top and bottom, the sides, the centre verticals and the diagonals last.
+// Decimal points blink on kicks.
+static inline float3 segmentDisplay(
+    float2 fragPx, constant FrameUniforms& u, texture2d<float> sceneTex, sampler s
+) {
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    float scale = max(1.0, round(max(u.segmentCellScale, 1.0) * res.y / 1080.0));
+    float2 cellPx = float2(12.0, 20.0) * scale;
+    float2 cell = floor(fragPx / cellPx);
+    float2 cellOrigin = cell * cellPx;
+
+    // Character space: x 0...1, y 0...2 (y down), sitting a little left of centre for the dot.
+    float unit = min(cellPx.x * 0.60, cellPx.y * 0.41);
+    float2 charOrigin = cellOrigin + float2(cellPx.x * 0.12, (cellPx.y - unit * 2.0) * 0.5);
+    float2 p = (fragPx - charOrigin) / unit;
+
+    // a, b, c, d, e, f, g1, g2, h, i, j, k, l, m (top, right top, right bottom, bottom, left
+    // bottom, left top, middle left, middle right, diagonal top-left, centre top, diagonal
+    // top-right, diagonal bottom-left, centre bottom, diagonal bottom-right).
+    const float g = 0.10;   // gap between segments
+    float2 A[14] = {
+        float2(0.0, 0.0), float2(1.0, 0.0), float2(1.0, 1.0), float2(0.0, 2.0), float2(0.0, 1.0),
+        float2(0.0, 0.0), float2(0.0, 1.0), float2(0.5, 1.0), float2(0.0, 0.0), float2(0.5, 0.0),
+        float2(1.0, 0.0), float2(0.5, 1.0), float2(0.5, 1.0), float2(0.5, 1.0)
+    };
+    float2 B[14] = {
+        float2(1.0, 0.0), float2(1.0, 1.0), float2(1.0, 2.0), float2(1.0, 2.0), float2(0.0, 2.0),
+        float2(0.0, 1.0), float2(0.5, 1.0), float2(1.0, 1.0), float2(0.5, 1.0), float2(0.5, 1.0),
+        float2(0.5, 1.0), float2(0.0, 2.0), float2(0.5, 2.0), float2(1.0, 2.0)
+    };
+    // Brightness each segment needs before it lights (the display's fill order).
+    const float threshold[14] = {
+        0.30, 0.45, 0.45, 0.30, 0.45, 0.45, 0.15, 0.15, 0.75, 0.60, 0.75, 0.75, 0.60, 0.75
+    };
+
+    float lum[14];
+    float3 rgbSum = float3(0.0);
+    float mean = 0.0;
+    for (int i = 0; i < 14; i++) {
+        float2 mid = charOrigin + (A[i] + B[i]) * 0.5 * unit;
+        float3 rgb = sceneTex.sample(s, mid / res).rgb;
+        lum[i] = pow(saturate(luminance(rgb)), 1.0 / 2.2);
+        rgbSum += rgb;
+        mean += lum[i];
+    }
+    mean /= 14.0;
+
+    // Nearest segment to this pixel, and whether it is lit.
+    float t = 0.075;
+    float best = 1e9;
+    int nearest = -1;
+    for (int i = 0; i < 14; i++) {
+        float2 dir = normalize(B[i] - A[i]);
+        float d = segmentDistance(p, A[i] + dir * g, B[i] - dir * g, t);
+        if (d < best) {
+            best = d;
+            nearest = i;
+        }
+    }
+    float coverage = saturate(0.5 - best * unit);   // anti-aliased edge, in pixels
+
+    // Decimal point, bottom right.
+    float dot = length(p - float2(1.28, 1.93)) - 0.09;
+    float dotCover = saturate(0.5 - dot * unit);
+    float step16 = floor(u.beatPosition * 4.0);
+    bool dotLit = hash12(cell + step16 * 3.1) < u.kickOnset * 0.35 + u.dropImpulse * 0.3;
+
+    float3 panel = float3(0.004, 0.004, 0.005);
+    float3 ghost = float3(0.014, 0.014, 0.016);
+    float3 avg = rgbSum / 14.0;
+    float peak = max(avg.r, max(avg.g, avg.b));
+    float3 hue = peak > 1e-4 ? avg / peak : float3(1.0);
+    float3 ink = mix(float3(1.0), hue, 0.3) * mix(0.55, 1.2, mean);
+
+    float3 col = panel;
+    if (nearest >= 0) {
+        float l = lum[nearest];
+        bool lit = l + (l - mean) * 1.5 > threshold[nearest];
+        col = mix(col, lit ? ink : ghost, coverage);
+    }
+    col = mix(col, dotLit ? ink : ghost, dotCover);
+    return col;
+}
+
 // MARK: - Frame history + scene punch-ins (TILE, SLIT-SCAN), before the master FX stack
 
 // Copies the scene into one slice of the downscaled frame history (for SLIT-SCAN).
@@ -972,6 +1122,34 @@ fragment float4 history_copy_fragment(
 }
 
 // Reshapes the scene before the master FX, so CODE, GLYPH, RGB split etc. act on the result.
+// TYPE FLASH: one word per beat from the atlas, slamming in big and snapping to size, jittering
+// on 16ths, with hot-pink / cyan offset copies behind it.
+static inline float3 applyTypeFlash(
+    float3 col, float2 fragPx, constant FrameUniforms& u, texture2d_array<float> typeAtlas, sampler linSamp
+) {
+    if (u.typeFlashAmount <= 0.001 || u.typeWordCount <= 0) {
+        return col;
+    }
+    float beat = max(u.beatPosition, 0.0);
+    uint word = uint(floor(beat)) % uint(u.typeWordCount);
+    float slam = 1.0 + 0.35 * exp(-fract(beat) * 10.0);
+    float2 res = float2(u.resolutionX, u.resolutionY);
+    float2 size = float2(u.typeFlashSize * res.x * slam, 0.0);
+    size.y = size.x * 0.25;   // atlas slices are 4:1
+    float2 jitter = (hash22(float2(floor(beat * 4.0), 7.0)) - 0.5) * res.y * 0.012;
+    float2 tuv = (fragPx - (res * 0.5 - size * 0.5 + jitter)) / size;
+    if (all(tuv >= 0.0) && all(tuv <= 1.0)) {
+        float2 off = float2(0.006, 0.0);
+        float a = typeAtlas.sample(linSamp, tuv, word).r;
+        float ap = typeAtlas.sample(linSamp, tuv + off, word).r;
+        float ac = typeAtlas.sample(linSamp, tuv - off, word).r;
+        col = mix(col, srgbToLinear(float3(1.0, 0.122, 0.557)) * 1.2, ap * 0.9 * u.typeFlashAmount);
+        col = mix(col, srgbToLinear(float3(0.094, 0.906, 1.0)) * 1.2, ac * 0.9 * u.typeFlashAmount);
+        col = mix(col, float3(1.3), a * u.typeFlashAmount);
+    }
+    return col;
+}
+
 // TILE: the image repeats as an n×n grid; on alternate beats odd rows slide half a tile sideways
 // and odd columns half a tile down, a few tiles mirror per bar, with thin dark gaps.
 // SLIT-SCAN: each row comes from a slightly earlier frame (top live, bottom oldest), so motion
@@ -980,7 +1158,8 @@ fragment float4 punch_prefx_fragment(
     VertexOut in [[stage_in]],
     constant FrameUniforms& u [[buffer(0)]],
     texture2d<float> sceneTex [[texture(0)]],
-    texture2d_array<float> history [[texture(1)]]
+    texture2d_array<float> history [[texture(1)]],
+    texture2d_array<float> typeAtlas [[texture(2)]]
 ) {
     constexpr sampler linSamp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
@@ -1019,7 +1198,12 @@ fragment float4 punch_prefx_fragment(
         col = mix(col, past, saturate(delay));
     }
 
-    return float4(col * gap, 1.0);
+    col *= gap;
+    // TYPE FLASH pressed before GLYPH/CODE: into the picture, so they turn the words into glyphs.
+    if (u.typeFlashUnderText > 0.5) {
+        col = applyTypeFlash(col, in.position.xy, u, typeAtlas, linSamp);
+    }
+    return float4(col, 1.0);
 }
 
 fragment float4 master_fx_fragment(
@@ -1080,6 +1264,11 @@ fragment float4 master_fx_fragment(
         col += bright * u.bloomAmount * 0.85;
     }
 
+    // 7a. X-RAY: bright black-and-white negative (under the text punch-ins, like the warps).
+    if (u.xrayAmount > 0.001) {
+        col = mix(col, xrayNegative(uv, u, sceneTex, linSamp), u.xrayAmount);
+    }
+
     // 7b. Text punch-ins, before CRT so scanlines land on them.
     //     GLYPH: glitchy glyph field. CODE: shape-matched ASCII art of the image.
     if (u.glyphAmount > 0.001) {
@@ -1088,27 +1277,14 @@ fragment float4 master_fx_fragment(
     if (u.codeAmount > 0.001) {
         col = mix(col, asciiCode(in.position.xy, u, sceneTex, linSamp), u.codeAmount);
     }
+    if (u.segmentAmount > 0.001) {
+        col = mix(col, segmentDisplay(in.position.xy, u, sceneTex, linSamp), u.segmentAmount);
+    }
 
-    // 7c. TYPE FLASH: one word per beat from the atlas, slamming in big and snapping to size,
-    //     jittering on 16ths, with hot-pink / cyan offset copies behind it.
-    if (u.typeFlashAmount > 0.001 && u.typeWordCount > 0) {
-        float beat = max(u.beatPosition, 0.0);
-        uint word = uint(floor(beat)) % uint(u.typeWordCount);
-        float slam = 1.0 + 0.35 * exp(-fract(beat) * 10.0);
-        float2 res = float2(u.resolutionX, u.resolutionY);
-        float2 size = float2(u.typeFlashSize * res.x * slam, 0.0);
-        size.y = size.x * 0.25;   // atlas slices are 4:1
-        float2 jitter = (hash22(float2(floor(beat * 4.0), 7.0)) - 0.5) * res.y * 0.012;
-        float2 tuv = (in.position.xy - (res * 0.5 - size * 0.5 + jitter)) / size;
-        if (all(tuv >= 0.0) && all(tuv <= 1.0)) {
-            float2 off = float2(0.006, 0.0);
-            float a = typeAtlas.sample(linSamp, tuv, word).r;
-            float ap = typeAtlas.sample(linSamp, tuv + off, word).r;
-            float ac = typeAtlas.sample(linSamp, tuv - off, word).r;
-            col = mix(col, srgbToLinear(float3(1.0, 0.122, 0.557)) * 1.2, ap * 0.9 * u.typeFlashAmount);
-            col = mix(col, srgbToLinear(float3(0.094, 0.906, 1.0)) * 1.2, ac * 0.9 * u.typeFlashAmount);
-            col = mix(col, float3(1.3), a * u.typeFlashAmount);
-        }
+    // 7c. TYPE FLASH on top of everything, unless it was pressed before GLYPH/CODE: then the
+    //     scene pass already drew it into the picture, so the words came out as glyphs too.
+    if (u.typeFlashUnderText < 0.5) {
+        col = applyTypeFlash(col, in.position.xy, u, typeAtlas, linSamp);
     }
 
     // 8. Analog CRT Scanlines, RGB Aperture Grille, Hum Bar & Vignette
