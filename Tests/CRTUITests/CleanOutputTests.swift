@@ -3,7 +3,7 @@ import CRTCore
 import Testing
 
 @MainActor
-@Suite struct CleanOutputTests {
+@Suite(.enabled(if: GPU.available, GPU.reason)) struct CleanOutputTests {
     /// One press drops every punch-in and returns to the calm look; the key flashes.
     @Test func cleanDropsAllEffects() {
         let engine = PerformanceEngineController()

@@ -4,7 +4,7 @@ import Metal
 import QuartzCore
 import Testing
 
-@Suite struct PreviewBestEffortTests {
+@Suite(.enabled(if: GPU.available, GPU.reason)) struct PreviewBestEffortTests {
     typealias E = MetalRenderEngine
 
     @Test func drawsNormallyWhenDrawablesAreFree() {

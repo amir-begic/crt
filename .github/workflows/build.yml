@@ -1,0 +1,54 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, test, package
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # Ableton Link (Vendor/link)
+
+      # The newest Xcode on the runner: the code uses Swift 6 features and Swift Testing.
+      - name: Select Xcode
+        run: |
+          XCODE="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          swift --version
+
+      # Render and app-engine tests skip themselves when this says no GPU.
+      - name: Metal GPU
+        run: system_profiler SPDisplaysDataType | grep -E "Chipset|Metal" || echo "no Metal GPU reported"
+
+      - uses: actions/cache@v4
+        with:
+          path: .build
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.swift', 'Sources/**', 'Vendor/link/include/**') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - name: Test
+        run: ./Scripts/test.sh
+
+      - name: Build CRT.app
+        run: ./Scripts/build_app.sh
+
+      - name: Zip CRT.app
+        run: ditto -c -k --keepParent dist/CRT.app CRT.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CRT-${{ github.sha }}
+          path: CRT.zip
+          retention-days: 14

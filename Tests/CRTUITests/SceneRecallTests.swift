@@ -3,7 +3,7 @@ import CRTCore
 import Testing
 
 @MainActor
-@Suite struct SceneRecallTests {
+@Suite(.enabled(if: GPU.available, GPU.reason)) struct SceneRecallTests {
     /// Saving captures the look and its audio modulation; recalling restores them but never
     /// changes the master dimmer.
     @Test func recallRestoresTheLookButKeepsTheDimmer() {
