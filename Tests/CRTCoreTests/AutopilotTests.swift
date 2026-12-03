@@ -127,10 +127,14 @@ import Testing
         #expect(!hits.contains { $0.fx == .crtOverdrive || $0.fx == .beatStrobe || $0.fx == .blackout })
     }
 
+    /// Punch-in and clip/scene autopilot settings: old presets load, new ones round-trip.
     @Test func settingsDecodeFromOldPresets() throws {
-        // Amount names from the first version still decode.
+        // Amount names from the first version still decode; switches added later default on.
         let old = try JSONDecoder().decode(AutopilotSettings.self, from: Data(#"{"enabled":true,"amount":"high"}"#.utf8))
         #expect(old.amount == .high && old.excluded == AutopilotSettings.defaultExcluded)
+        #expect(old.punchIns && old.clips && old.scenes && old.clipEveryBars == 16)
+        let custom = AutopilotSettings(enabled: true, punchIns: false, clips: true, scenes: false, clipEveryBars: 32)
+        #expect(try JSONDecoder().decode(AutopilotSettings.self, from: JSONEncoder().encode(custom)) == custom)
         let preset = try JSONDecoder().decode(ShowPreset.self, from: Data(#"{"name":"old"}"#.utf8))
         #expect(preset.autopilot == AutopilotSettings())
         #expect(!preset.autopilot.enabled)
