@@ -6,7 +6,7 @@ import Testing
 
 /// Renders every source generator through the real Metal pipeline over the punch-in test image.
 /// `CRT_RENDER_DUMP=<dir>` also writes the frames as PNGs (see `PunchInRenderTests`).
-@Suite(.serialized) struct SourceRenderTests {
+@Suite(.serialized, .enabled(if: GPU.available, GPU.reason)) struct SourceRenderTests {
     static func render(
         _ engine: MetalRenderEngine, image: CVPixelBuffer, source: SourceGeneratorKind, colorRange: Float = 1,
         colorA: PaletteColor = .plasmaOrange

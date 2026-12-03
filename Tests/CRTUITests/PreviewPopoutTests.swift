@@ -4,7 +4,7 @@ import CRTRender
 import Testing
 
 @MainActor
-@Suite struct PreviewPopoutTests {
+@Suite(.enabled(if: GPU.available, GPU.reason)) struct PreviewPopoutTests {
     /// The floating preview stays over fullscreen apps without stealing focus, keeps 16:9,
     /// and docks back into the Control Deck when closed.
     @Test func popsOutOverFullscreenAppsAndDocksBack() throws {

@@ -4,7 +4,7 @@ import SwiftUI
 import Testing
 
 @MainActor
-@Suite struct SettingsLayoutTests {
+@Suite(.enabled(if: GPU.available, GPU.reason)) struct SettingsLayoutTests {
     /// Every Settings tab fits on a 13" laptop screen without scrolling.
     /// `CRT_RENDER_DUMP=<dir>` also writes each tab as a PNG.
     @Test func everyTabFitsOnALaptopScreen() throws {
