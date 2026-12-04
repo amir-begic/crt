@@ -9,7 +9,7 @@ A native macOS live visual engine for DJ sets, built with **Swift, Metal, AVFoun
 - **Beat sync:** by default follows the tempo of the music itself, with tap tempo, ×2 / ÷2 and phase nudge as overrides. **Ableton Link** is available as an alternative clock. **Pro DJ Link** (CDJ network beat packets) is experimental and untested (see the limits below).
 - **Metal render pipeline:** two video decks with transitions (crossfade, luma wipe, liquid melt, feedback smear), an alpha overlay layer, a generative source layer (plasma, moiré, acid tunnel, bad signal, melt field, corrupt gradient, liquid chrome; two pickable palette colors, default orange-red and cyan, and a color range control that narrows the palette down to a duotone), audio-reactive glitch generators that process it (datamosh, bitcrush, pixel drip, sparkle, window cascade), feedback trails and a master FX stack (CRT, VHS, liquid warp, strobe, plus the punch-ins below). Compositing runs in 16-bit float linear light; the output is sRGB-encoded 8-bit.
 - **Pad controller over MIDI:** four 12-pad groups (clips, overlays, momentary punch-in FX with velocity, scenes), **MIDI Learn** for any note or CC, a raw MIDI monitor, and a 3×4 pad mirror. The default mapping matches the K.O. II's pad layout; other controllers work through MIDI Learn.
-- **Live use:** a Control Deck window plus a clean fullscreen output on a second display (HDMI/projector) with hot-plug recovery, a **LIVE LOCK** mode (keeps the app from napping and blocks background transcoding), and `.crtset` show presets.
+- **Live use:** a Control Deck window plus a clean fullscreen output on a second display (HDMI/projector) with hot-plug recovery, a **LIVE LOCK** mode (keeps the app from napping and blocks background transcoding), and `.crtset` show presets you can switch between mid-show on the bar (see [Sets](#sets)).
 
 ## Status and limits
 
@@ -51,7 +51,7 @@ It loads a **Test Kit** preset with every pad filled:
 | **C** punch-ins | the default 12-effect layout |
 | **D** scenes | 12 scenes, each with a different clip, overlay (every other scene), source generator, glitch generator, morph mode and CRT strength |
 
-Your MIDI mappings and master look are kept; everything else in the current preset is replaced. Save it with **preset → save preset…** to keep it.
+Your MIDI mappings and master look are kept; everything else in the current preset is replaced. Save it with **set → save set as…** to keep it.
 
 The media is ProRes (422 LT for clips, 4444 for overlays) at 960×540, two bars per loop. It's generated on first use (a few seconds) into `~/Library/Caches/local.dj.crt/TestKit/v1` (about 330 MB) and reused after that. Delete the folder to free the space or force a regenerate. The generator is [`Sources/CRTMedia/TestKitGenerator.swift`](Sources/CRTMedia/TestKitGenerator.swift).
 
@@ -170,6 +170,16 @@ Group D's keys (1–9 and ENTER on the K.O. II) hold **scenes**: a complete look
 - **Stays as it is:** the master dimmer, the deck crossfader, the macro knobs and the auto switch. A scene never darkens or flashes the room, and never jumps away from where your knobs are.
 - The pad shows what the scene holds (e.g. `clip 7 · layer 3 · datamosh`), and the recalled scene stays lit.
 - The punch-in pad layout isn't part of a scene, so the same pad always plays the same effect.
+
+## Sets
+
+A show can run several `.crtset` sets, e.g. one per DJ or one per part of the night, and switch between them without the picture stopping. The set keys sit in the header of the **output** panel: **‹ set name ›**.
+
+- **Build the list:** **set → add sets…** (or **load set…**, which also switches to it). The list is kept on this Mac (the files stay where they are), and CRT reopens the last set on screen when it starts.
+- **Switch:** **‹ ›**, the set menu, **⌘[ / ⌘]**, **⌘1…⌘9** for the first nine sets, or a MIDI note or knob (right-click **‹** or **›** → **midi learn**). The chosen set lights up (`→ name`) and goes live on the next bar line, once its opening clip is decoded. Choose it again to switch at once; choose the set on screen (or **⌘.**) to cancel.
+- **On the switch:** the decks crossfade to the new set's opening scene (its lowest scene pad, else its first clip) and the look glides over a bar. The old set's overlay and any queued clip are dropped.
+- **Stays as it is:** MIDI mappings (the first set loaded brings its own, after that the controller never changes mid-show), the master dimmer, the deck crossfader, the macro knobs, the auto switch and autopilot on/off. Held punch-ins keep going.
+- **Edits during the show** (a saved scene, a punch-in assignment) are kept when you switch away and back, until CRT quits. **save set as…** writes the set on screen to a file.
 
 ## Autopilot
 

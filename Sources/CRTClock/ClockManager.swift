@@ -424,6 +424,11 @@ public final class ClockManager: @unchecked Sendable {
         }
     }
 
+    /// Drops a queued clip switch (e.g. one meant for the set that was just switched away from).
+    public func cancelClipTrigger() {
+        triggerLock.withLock { $0 = nil }
+    }
+
     public var queuedClipPadIndex: Int? {
         triggerLock.withLock { $0?.clipPadIndex }
     }

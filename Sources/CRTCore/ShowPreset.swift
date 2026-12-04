@@ -104,6 +104,10 @@ public enum MIDIControlAction: Codable, Equatable, Hashable, Sendable {
     case toggleAutopilot
     /// Drop all FX and go back to a clean picture (the clip keeps playing).
     case cleanOutput
+    /// Switch to the next / previous set in the set list (on the next bar). A note fires it; a
+    /// CC fires each time it crosses the middle upwards.
+    case nextSet
+    case previousSet
 }
 
 /// Single persisted MIDI Learn binding.

@@ -1,4 +1,5 @@
 import AppKit
+import CRTCore
 import CRTUI
 import SwiftUI
 
@@ -15,6 +16,9 @@ struct CRTApp: App {
         .commands {
             CommandGroup(after: .toolbar) {
                 PreviewPopoutCommand(engine: appDelegate.engine)
+            }
+            CommandMenu("Sets") {
+                SetCommands(engine: appDelegate.engine)
             }
         }
     }
@@ -105,6 +109,36 @@ final class CRTAppDelegate: NSObject, NSApplicationDelegate {
             window.center()
         }
         return window
+    }
+}
+
+/// Sets menu: next / previous set (⌘] / ⌘[) and the first nine sets (⌘1…⌘9), all switching
+/// on the next bar.
+private struct SetCommands: View {
+    @ObservedObject var engine: PerformanceEngineController
+
+    var body: some View {
+        Button("Next Set") { engine.switchSet(by: 1) }
+            .keyboardShortcut("]", modifiers: .command)
+            .disabled(engine.setList.paths.isEmpty)
+        Button("Previous Set") { engine.switchSet(by: -1) }
+            .keyboardShortcut("[", modifiers: .command)
+            .disabled(engine.setList.paths.isEmpty)
+        if engine.pendingSetPath != nil {
+            Button("Cancel Set Switch") { engine.cancelPendingSet() }
+                .keyboardShortcut(".", modifiers: .command)
+        }
+        Divider()
+        ForEach(Array(engine.setList.paths.prefix(9).enumerated()), id: \.element) { index, path in
+            Button(SetList.displayName(of: path)) { engine.switchToSet(path) }
+                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+        }
+        Divider()
+        Button("Add Sets…") { engine.addSetsPanel() }
+        Button("Load Set…") { engine.loadPresetPanel() }
+            .keyboardShortcut("o", modifiers: .command)
+        Button("Save Set As…") { engine.savePresetPanel() }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
     }
 }
 
