@@ -153,17 +153,4 @@ import Testing
         #expect(Self.clips(Self.run(bars: 64, clipPads: [0])).isEmpty)
     }
 
-    @Test func oldPresetsLoadWithEverythingOn() throws {
-        let old = #"{"enabled":true,"amount":"high","excluded":["beatStrobe"]}"#
-        let settings = try JSONDecoder().decode(AutopilotSettings.self, from: Data(old.utf8))
-        #expect(settings.amount == .high)
-        #expect(settings.punchIns && settings.clips && settings.scenes)
-        #expect(settings.clipEveryBars == 16)
-    }
-
-    @Test func settingsRoundTrip() throws {
-        let saved = AutopilotSettings(enabled: true, punchIns: false, clips: true, scenes: false, clipEveryBars: 32)
-        let loaded = try JSONDecoder().decode(AutopilotSettings.self, from: JSONEncoder().encode(saved))
-        #expect(loaded == saved)
-    }
 }

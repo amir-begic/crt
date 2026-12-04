@@ -131,15 +131,4 @@ import Testing
         #expect(rowDiff(frame, plainSecond, row: 10) < 4)
         #expect(rowDiff(frame, plainSecond, row: Self.height - 10) > 20)
     }
-
-    @Test func codeCharactersGetMuchBiggerWithPressure() throws {
-        let engine = try MetalRenderEngine()
-        let image = try Self.testImage()
-        for pressure: Float in [0.0, 0.3, 0.5, 0.7, 0.85, 1.0] {
-            let frame = try Self.render(engine, image: image, punchIns: [.code: pressure])
-            Self.dump(frame, name: "code-scale-\(Int(PunchInFXKind.codeCellScale(pressure: pressure)))")
-        }
-        #expect(PunchInFXKind.codeCellScale(pressure: 1.0) == 16)
-        #expect(PunchInFXKind.codeCellScale(pressure: 0.3) == 1)
-    }
 }

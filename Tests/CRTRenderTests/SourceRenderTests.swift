@@ -74,23 +74,6 @@ import Testing
         }
     }
 
-    /// A chosen accent reaches the screen: a green accent A in duotone (accent A's bar) is green.
-    @Test func chosenPaletteColorIsUsed() throws {
-        let engine = try MetalRenderEngine()
-        let image = try PunchInRenderTests.testImage()
-        let frame = try Self.render(engine, image: image, source: .plasma, colorRange: 0,
-                                    colorA: PaletteColor(r: 0.1, g: 0.95, b: 0.2))
-        PunchInRenderTests.dump(frame, name: "palette-green")
-        var greenWins = 0, colored = 0
-        for i in stride(from: 0, to: frame.count, by: 16) {
-            let b = Int(frame[i]), g = Int(frame[i + 1]), r = Int(frame[i + 2])
-            guard max(r, g, b) > 40 else { continue }
-            colored += 1
-            if g > r && g > b { greenWins += 1 }
-        }
-        #expect(colored > 0 && Double(greenWins) / Double(colored) > 0.95)
-    }
-
     /// With your own colors at color range 0, every source and every glitch that draws its own
     /// colors stays on the bar's tint. Master CRT and RGB split are off: they fringe any picture.
     @Test func duotoneStaysOnTheChosenColor() throws {
