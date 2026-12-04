@@ -72,6 +72,21 @@ public final class PerformanceEngineController: ObservableObject {
     @Published public var isLiveLocked: Bool = false
     @Published public var importStatusMessage: String? = nil
 
+    // Sets: `.crtset` files switched between live (see `switchToSet`).
+    @Published public private(set) var setList: SetList =
+        SetList(paths: UserDefaults.standard.stringArray(forKey: PerformanceEngineController.setListKey) ?? [])
+    /// The set on screen (nil until one is loaded; `startEngine` reopens the last one).
+    @Published public private(set) var currentSetPath: String?
+    /// The set armed to go live on the next bar (its key is lit until it does).
+    @Published public private(set) var pendingSetPath: String?
+    private var pendingSet: (path: String, preset: ShowPreset, token: Int)?
+    private var setSwitchToken = 0
+    /// Each set as it was when the show last switched away from it, so edits made during the
+    /// show (a saved scene, a punch-in assignment) are still there when the show comes back.
+    private var setEdits: [String: ShowPreset] = [:]
+    static let setListKey = "setList"
+    static let currentSetKey = "currentSet"
+
     // Thread-safe render state bridge consumed on the CVDisplayLink render thread
     private struct RenderBridgeState {
         var preset: ShowPreset = ShowPreset()
@@ -95,6 +110,8 @@ public final class PerformanceEngineController: ObservableObject {
         var lookAutopilot = LookAutopilot()
         /// A scene recall gliding from the previous look to `preset.shaderParams`.
         var sceneGlide: SceneGlideState?
+        /// Beat (the next bar line) at which an armed set goes live, with its switch token.
+        var setSwitchDue: (beat: Double, token: Int)?
     }
 
     private final class RenderScratchBox: @unchecked Sendable {
@@ -104,6 +121,8 @@ public final class PerformanceEngineController: ObservableObject {
     private let bridgeLock = OSAllocatedUnfairLock(initialState: RenderBridgeState())
     /// Whether a CC bound to clean was last above the middle (fires on the upward crossing).
     private let cleanCCWasHigh = OSAllocatedUnfairLock(initialState: false)
+    /// The same for CCs bound to next / previous set.
+    private let setCCWasHigh = OSAllocatedUnfairLock(initialState: [MIDIControlAction: Bool]())
 
     /// Render-rate cap. On displays faster than this (e.g. 120 Hz ProMotion) the engine renders
     /// every Nth vsync instead of every one, keeping even frame pacing while halving GPU/CPU load.
@@ -143,6 +162,11 @@ public final class PerformanceEngineController: ObservableObject {
     }
 
     public func startEngine() {
+        // Reopen the set that was on screen when CRT last quit.
+        if let last = UserDefaults.standard.string(forKey: Self.currentSetKey),
+           FileManager.default.fileExists(atPath: last) {
+            switchToSet(last, immediately: true)
+        }
         syncPresetToBridge()
         audioEngine.start(source: audioSourceKind)
         clockManager.start(kind: clockSourceKind)
@@ -616,17 +640,7 @@ public final class PerformanceEngineController: ObservableObject {
         let current = preset.shaderParams
         preset.shaderParams = scene.shaderParams.sceneLook(keepingGlobalsFrom: current)
         if let routes = scene.modulationRoutes { preset.modulationRoutes = routes }
-        let glideBeats = preset.sceneGlide.beats
-        let startBeat = clockManager.beatBuffer.read().beatPosition
-        bridgeLock.withLock { state in
-            // Glide from what's on screen now, even if an earlier glide is still running.
-            let from = state.sceneGlide.map {
-                $0.from.gliding(to: state.preset.shaderParams, t: $0.progress(at: startBeat))
-            } ?? state.preset.shaderParams
-            state.sceneGlide = glideBeats > 0
-                ? SceneGlideState(from: from, startBeat: startBeat, lengthBeats: glideBeats)
-                : nil
-        }
+        startLookGlide(beats: preset.sceneGlide.beats)
         syncPresetToBridge()
         activeScenePad = padIndex
         if let clip = scene.clipPadIndex {
@@ -638,6 +652,20 @@ public final class PerformanceEngineController: ObservableObject {
             if activeOverlayPad != ov { toggleOverlayPad(ov) }
         } else if let current = activeOverlayPad {
             toggleOverlayPad(current)
+        }
+    }
+
+    /// Starts a glide from the look on screen now (even mid-glide) to the preset's look, which
+    /// the caller then pushes with `syncPresetToBridge`. 0 beats = cut.
+    private func startLookGlide(beats: Double) {
+        let startBeat = clockManager.beatBuffer.read().beatPosition
+        bridgeLock.withLock { state in
+            let from = state.sceneGlide.map {
+                $0.from.gliding(to: state.preset.shaderParams, t: $0.progress(at: startBeat))
+            } ?? state.preset.shaderParams
+            state.sceneGlide = beats > 0
+                ? SceneGlideState(from: from, startBeat: startBeat, lengthBeats: beats)
+                : nil
         }
     }
 
@@ -731,6 +759,8 @@ public final class PerformanceEngineController: ObservableObject {
                     punchInPads: PunchInFXKind.defaultPadLayout
                 )
                 kitPreset.typeFlashWords = preset.typeFlashWords
+                cancelPendingSet()
+                setCurrentSet(nil) // the test kit isn't a set file: don't keep it as a set's edits
                 preset = kitPreset
                 activeScenePad = nil
                 frameZeroCache.prewarm(slots: kit.clips + kit.overlays)
@@ -749,26 +779,171 @@ public final class PerformanceEngineController: ObservableObject {
         do {
             preset.updatedAt = Date()
             try preset.save(to: url)
+            // What's on screen is now this file: it joins the set list as the current set.
+            addSets(paths: [url.path])
+            setEdits[url.path] = nil
+            setCurrentSet(url.path)
             importStatusMessage = "Saved set: \(url.lastPathComponent)"
         } catch {
             importStatusMessage = "Save failed: \(error.localizedDescription)"
         }
     }
 
+    /// Picks `.crtset` files, adds them to the set list and switches to the first one on the
+    /// next bar.
     public func loadPresetPanel() {
+        let paths = chooseSetFiles()
+        guard let first = paths.first else { return }
+        addSets(paths: paths)
+        switchToSet(first)
+    }
+
+    // MARK: - Sets
+
+    /// Adds `.crtset` files to the end of the set list (without switching).
+    public func addSetsPanel() {
+        addSets(paths: chooseSetFiles())
+    }
+
+    private func chooseSetFiles() -> [String] {
         let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let loaded = try ShowPreset.load(from: url)
-            self.preset = loaded
-            activeScenePad = nil
-            frameZeroCache.prewarm(slots: loaded.clipSlots + loaded.overlaySlots)
-            syncPresetToBridge()
-            importStatusMessage = "Loaded set: \(loaded.name)"
-        } catch {
-            importStatusMessage = "Load failed: \(error.localizedDescription)"
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        if let type = UTType(filenameExtension: ShowPreset.fileExtension) {
+            panel.allowedContentTypes = [type]
         }
+        guard panel.runModal() == .OK else { return [] }
+        return panel.urls.map(\.path)
+    }
+
+    public func addSets(paths: [String]) {
+        setList.add(paths)
+        UserDefaults.standard.set(setList.paths, forKey: Self.setListKey)
+    }
+
+    /// Takes a set off the list. The picture doesn't change; its edits in this show are dropped.
+    public func removeSet(_ path: String) {
+        setList.remove(path)
+        setEdits[path] = nil
+        UserDefaults.standard.set(setList.paths, forKey: Self.setListKey)
+        if pendingSetPath == path { cancelPendingSet() }
+        if currentSetPath == path { setCurrentSet(nil) }
+    }
+
+    /// Next (+1) or previous (-1) set in the list, wrapping around. Steps from the armed set if
+    /// one is waiting, so pressing twice within a bar goes two sets on.
+    public func switchSet(by offset: Int) {
+        guard let path = setList.neighbour(of: pendingSetPath ?? currentSetPath, offset: offset) else { return }
+        switchToSet(path)
+    }
+
+    /// The `index`-th set in the list (0-based), for the ⌘1...⌘9 shortcuts.
+    public func switchToSet(at index: Int) {
+        guard setList.paths.indices.contains(index) else { return }
+        switchToSet(setList.paths[index])
+    }
+
+    /// Arms a set to go live on the next bar line, once its opening clip and overlay are decoded
+    /// (so they show at once). Choosing the armed set again switches right away; choosing the set
+    /// already on screen cancels an armed one. On the switch the decks crossfade to the set's
+    /// opening scene (its lowest scene pad, else its first clip) and the look glides over a bar.
+    /// MIDI mappings, dimmer, crossfader, macros and autopilot on/off stay as they are.
+    public func switchToSet(_ path: String, immediately: Bool = false) {
+        if path == currentSetPath {
+            cancelPendingSet()
+            return
+        }
+        if let pending = pendingSet, pending.path == path {
+            commitSetSwitch(token: pending.token)
+            return
+        }
+        let incoming: ShowPreset
+        if let edited = setEdits[path] {
+            incoming = edited
+        } else {
+            do {
+                incoming = try ShowPreset.load(from: URL(fileURLWithPath: path))
+            } catch {
+                importStatusMessage = "Can't open set \(SetList.displayName(of: path)): \(error.localizedDescription)"
+                return
+            }
+        }
+        setSwitchToken += 1
+        let token = setSwitchToken
+        pendingSet = (path, incoming, token)
+        pendingSetPath = path
+        bridgeLock.withLock { $0.setSwitchDue = nil }
+        if immediately {
+            frameZeroCache.prewarm(slots: incoming.clipSlots + incoming.overlaySlots)
+            commitSetSwitch(token: token)
+            return
+        }
+        let opening = Self.openingSlots(of: incoming)
+        let rest = (incoming.clipSlots + incoming.overlaySlots).filter { slot in !opening.contains { $0.id == slot.id } }
+        Task { [weak self] in
+            await self?.frameZeroCache.prewarmAndWait(slots: opening)
+            guard let self, self.pendingSet?.token == token else { return }
+            let due = BeatMath.nextQuantizedBeat(currentBeat: self.clockManager.beatBuffer.read().beatPosition, grid: .oneBar)
+            self.bridgeLock.withLock { $0.setSwitchDue = (due, token) }
+            self.frameZeroCache.prewarm(slots: rest)
+        }
+    }
+
+    public func cancelPendingSet() {
+        pendingSet = nil
+        pendingSetPath = nil
+        bridgeLock.withLock { $0.setSwitchDue = nil }
+    }
+
+    private static func openingSlots(of set: ShowPreset) -> [MediaSlot] {
+        let clip = set.openingClipPad.flatMap { pad in set.clipSlots.first { $0.padIndex == pad } }
+        let overlay = set.openingScene?.overlayPadIndex.flatMap { pad in set.overlaySlots.first { $0.padIndex == pad } }
+        return [clip, overlay].compactMap { $0 }
+    }
+
+    /// Puts the armed set on screen (called on its bar line, or at once).
+    private func commitSetSwitch(token: Int) {
+        guard let pending = pendingSet, pending.token == token else { return }
+        pendingSet = nil
+        pendingSetPath = nil
+        bridgeLock.withLock { $0.setSwitchDue = nil }
+
+        if let current = currentSetPath { setEdits[current] = preset }
+        // The first set of the show brings its own MIDI mappings; after that the controller
+        // stays as it is.
+        var next = preset.handingOver(to: pending.preset, keepingMIDI: currentSetPath != nil)
+
+        // Pad numbers mean other media in the new set: a queued clip and the overlay of the old
+        // set are dropped (the scene below brings its own overlay).
+        clockManager.cancelClipTrigger()
+        if activeOverlayPad != nil {
+            overlayDeck.stop()
+            activeOverlayPad = nil
+            next.shaderParams.overlayOpacity = 0
+            bridgeLock.withLock { $0.activeOverlayPad = nil }
+        }
+
+        let opening = next.openingScene
+        if let scene = opening {
+            next.shaderParams = scene.shaderParams.sceneLook(keepingGlobalsFrom: next.shaderParams)
+            if let routes = scene.modulationRoutes { next.modulationRoutes = routes }
+        }
+        preset = next
+        startLookGlide(beats: SceneGlide.bar.beats)
+        syncPresetToBridge()
+        activeScenePad = opening?.padIndex
+
+        if let clip = next.openingClipPad { executeClipSwitch(toPadIndex: clip) }
+        if let overlay = opening?.overlayPadIndex { toggleOverlayPad(overlay) }
+
+        frameZeroCache.keepOnly(Set((next.clipSlots + next.overlaySlots).map(\.id)))
+        setCurrentSet(pending.path)
+        importStatusMessage = "Set: \(SetList.displayName(of: pending.path))"
+    }
+
+    private func setCurrentSet(_ path: String?) {
+        currentSetPath = path
+        UserDefaults.standard.set(path, forKey: Self.currentSetKey)
     }
 
     // MARK: - Real-Time DisplayLink Render Loop (Off Main Thread)
@@ -826,6 +1001,14 @@ public final class PerformanceEngineController: ObservableObject {
         let beat = clockManager.tick(hostTime: ProcessInfo.processInfo.systemUptime)
         if let duePad = clockManager.consumeDueClipTrigger(currentBeat: beat.beatPosition) {
             executeClipSwitch(toPadIndex: duePad)
+        }
+        let dueSet = bridgeLock.withLock { state -> Int? in
+            guard let due = state.setSwitchDue, beat.beatPosition >= due.beat else { return nil }
+            state.setSwitchDue = nil
+            return due.token
+        }
+        if let token = dueSet {
+            Task { @MainActor [weak self] in self?.commitSetSwitch(token: token) }
         }
 
         // 3. Read lock-free audio DSP snapshot & raw waveform/spectrum textures
@@ -1051,6 +1234,17 @@ public final class PerformanceEngineController: ObservableObject {
                     guard crossedUp else { break }
                 }
                 Task { @MainActor [weak self] in self?.cleanOutput() }
+            case .nextSet, .previousSet:
+                if event.kind == .controlChange {
+                    let high = event.value >= 0.5
+                    let crossedUp = setCCWasHigh.withLock { wasHigh in
+                        defer { wasHigh[map.action] = high }
+                        return high && !(wasHigh[map.action] ?? false)
+                    }
+                    guard crossedUp else { break }
+                }
+                let offset = map.action == .nextSet ? 1 : -1
+                Task { @MainActor [weak self] in self?.switchSet(by: offset) }
             // A pad toggles autopilot; a knob or fader sets it (on from the middle up).
             case .toggleAutopilot:
                 let kind = event.kind

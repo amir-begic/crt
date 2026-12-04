@@ -27,6 +27,28 @@ public final class BankFrameZeroCache: @unchecked Sendable {
         }
     }
 
+    /// Like `prewarm`, but returns once these slots' first frames are decoded (or failed), so a
+    /// set switch can wait until its opening clip shows at once.
+    public func prewarmAndWait(slots: [MediaSlot]) async {
+        await withTaskGroup(of: Void.self) { group in
+            for slot in slots {
+                let path = slot.cachedProResPath ?? slot.sourcePath
+                guard frameZero(for: slot.id) == nil, FileManager.default.fileExists(atPath: path) else { continue }
+                group.addTask { [weak self] in
+                    if let buffer = await Self.extractFrameZeroBuffer(from: URL(fileURLWithPath: path)) {
+                        self?.lock.withLockUnchecked { $0[slot.id] = buffer }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drops every first frame except these slots' (a 1080p frame is ~8 MB, so a show with
+    /// several sets would otherwise keep all of them in memory).
+    public func keepOnly(_ slotIDs: Set<UUID>) {
+        lock.withLockUnchecked { cache in cache = cache.filter { slotIDs.contains($0.key) } }
+    }
+
     public func frameZero(for slotID: UUID) -> CVPixelBuffer? {
         lock.withLockUnchecked { $0[slotID] }
     }

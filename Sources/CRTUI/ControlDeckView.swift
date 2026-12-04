@@ -189,17 +189,6 @@ public struct ControlDeckView: View {
             }
             .buttonStyle(KeyButtonStyle(isLit: engine.isLiveLocked))
             .fixedSize()
-
-            Menu {
-                Button("save preset…") { engine.savePresetPanel() }
-                Button("load preset…") { engine.loadPresetPanel() }
-            } label: {
-                KeyMenuLabel(legend: nil, value: "preset")
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
         }
         .padding(.horizontal, S.m)
         .padding(.vertical, S.s)
@@ -271,7 +260,7 @@ public struct ControlDeckView: View {
     // MARK: - 01 output
 
     private var outputPanel: some View {
-        FaceplatePanel(index: "01", title: "output") {
+        FaceplatePanel(index: "01", title: "output", accessory: { setKeys }) {
             previewMonitor
 
             VStack(alignment: .leading, spacing: S.s) {
@@ -698,6 +687,75 @@ public struct ControlDeckView: View {
                     engine.armMIDILearn(for: .cleanOutput, mode: .toggle, label: "Clean")
                 }
             }
+    }
+
+    /// Set switcher: ‹ › step through the set list, the menu picks a set. A chosen set is armed
+    /// (lit, "→ name") until it goes live on the next bar; choosing it again switches at once.
+    private var setKeys: some View {
+        let pending = engine.pendingSetPath
+        let current = engine.currentSetPath
+        let value = pending.map { "→ " + Self.shortSetName($0) }
+            ?? current.map(Self.shortSetName) ?? "no set"
+        return HStack(spacing: S.xxs) {
+            Button("‹") { engine.switchSet(by: -1) }
+                .buttonStyle(KeyButtonStyle(minWidth: 22, compact: true))
+                .help("Previous set, on the next bar (⌘[)")
+                .contextMenu {
+                    Button("midi learn previous set") {
+                        engine.armMIDILearn(for: .previousSet, mode: .toggle, label: "Previous Set")
+                    }
+                }
+            Menu {
+                ForEach(Array(engine.setList.paths.enumerated()), id: \.element) { index, path in
+                    Button {
+                        engine.switchToSet(path)
+                    } label: {
+                        let name = (index < 9 ? "\(index + 1)  " : "") + SetList.displayName(of: path)
+                        if path == pending {
+                            Label(name + "  (next bar)", systemImage: "arrow.right")
+                        } else if path == current {
+                            Label(name, systemImage: "checkmark")
+                        } else {
+                            Text(name)
+                        }
+                    }
+                }
+                if !engine.setList.paths.isEmpty { Divider() }
+                Button("add sets…") { engine.addSetsPanel() }
+                if let current {
+                    Button("remove \"\(SetList.displayName(of: current))\" from list") { engine.removeSet(current) }
+                }
+                Divider()
+                Button("save set as…") { engine.savePresetPanel() }
+                Button("load set…") { engine.loadPresetPanel() }
+            } label: {
+                HStack(spacing: S.xs) {
+                    Text("set").foregroundStyle(pending != nil ? P.onOrange.opacity(0.7) : P.inkTertiary)
+                    Text(value)
+                    Image(systemName: "chevron.down").font(T.chevron)
+                }
+            }
+            .menuStyle(.button)
+            .buttonStyle(KeyButtonStyle(isLit: pending != nil, compact: true))
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Switch sets on the next bar: the look glides over a bar and the decks crossfade to the set's first scene. MIDI mappings, dimmer and knobs stay as they are. ⌘1…⌘9 pick a set.")
+            Button("›") { engine.switchSet(by: 1) }
+                .buttonStyle(KeyButtonStyle(minWidth: 22, compact: true))
+                .help("Next set, on the next bar (⌘])")
+                .contextMenu {
+                    Button("midi learn next set") {
+                        engine.armMIDILearn(for: .nextSet, mode: .toggle, label: "Next Set")
+                    }
+                }
+        }
+        .fixedSize()
+    }
+
+    /// A set's name cut to fit the top bar (the menu shows it in full).
+    static func shortSetName(_ path: String) -> String {
+        let name = SetList.displayName(of: path)
+        return name.count > 18 ? String(name.prefix(17)) + "…" : name
     }
 
     @ViewBuilder
