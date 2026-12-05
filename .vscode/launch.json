@@ -1,0 +1,44 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:crt}",
+            "name": "Debug CRTApp",
+            "target": "CRTApp",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug CRTApp"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:crt}",
+            "name": "Release CRTApp",
+            "target": "CRTApp",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release CRTApp"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:crt}",
+            "name": "Debug CRTTempoBench",
+            "target": "CRTTempoBench",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug CRTTempoBench"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:crt}",
+            "name": "Release CRTTempoBench",
+            "target": "CRTTempoBench",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release CRTTempoBench"
+        }
+    ]
+}
