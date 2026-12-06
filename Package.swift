@@ -140,7 +140,15 @@ let package = Package(
             exclude: ["Info.plist"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("IOKit")
+                .linkedFramework("IOKit"),
+                // Embed Info.plist in the bare executable so runs from Xcode / `swift run`
+                // have a bundle identifier and the camera / microphone usage descriptions.
+                .unsafeFlags([
+                    "-Xlinker", "-sectcreate",
+                    "-Xlinker", "__TEXT",
+                    "-Xlinker", "__info_plist",
+                    "-Xlinker", "\(Context.packageDirectory)/Sources/CRTApp/Info.plist"
+                ])
             ]
         ),
 
