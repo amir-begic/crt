@@ -30,6 +30,8 @@
     <string>CRT captures Rekordbox or system audio directly via CoreAudio Process Tap for ultra-low-latency audio-reactive visuals and drop detection.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>CRT optionally reads a DJ mixer Booth/Rec Out line-in via your audio interface when running standalone CDJs.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>CRT shows a live camera on the clip and overlay pads you put it on, so it can be mixed and glitched like any clip.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>CRT communicates over the local network for Ableton Link and Pioneer Pro DJ Link BPM synchronization.</string>
     <key>NSBonjourServices</key>

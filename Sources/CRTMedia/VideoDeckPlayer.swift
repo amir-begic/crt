@@ -97,6 +97,8 @@ public final class VideoDeckPlayer: @unchecked Sendable {
     /// Watches the current looper until its replicas exist.
     private var looperStatusObservation: NSKeyValueObservation?
     private var currentSlot: MediaSlot?
+    /// The live camera this deck shows, when its slot is a camera instead of a file.
+    private let camera = OSAllocatedUnfairLock<CameraFeed?>(uncheckedState: nil)
 
     private var lastValidPixelBuffer: CVPixelBuffer?
     private var currentRate: Float = 1.0
@@ -125,6 +127,16 @@ public final class VideoDeckPlayer: @unchecked Sendable {
             pixelBufferLock.withLockUnchecked { $0 = f0 }
             lastValidPixelBuffer = f0
         }
+
+        if let deviceID = slot.cameraDeviceID {
+            stopPlayer()
+            let feed = CameraFeed.acquire(deviceID: deviceID)
+            if let old = camera.withLockUnchecked({ c -> CameraFeed? in defer { c = feed }; return c }) {
+                CameraFeed.release(old)
+            }
+            return
+        }
+        releaseCamera()
 
         let path = slot.cachedProResPath ?? slot.sourcePath
         let url = URL(fileURLWithPath: path)
@@ -172,14 +184,25 @@ public final class VideoDeckPlayer: @unchecked Sendable {
     }
 
     public func stop() {
+        stopPlayer()
+        releaseCamera()
+        currentSlot = nil
+        pixelBufferLock.withLockUnchecked { $0 = nil }
+    }
+
+    private func stopPlayer() {
         looperStatusObservation = nil
         player.pause()
         looper?.disableLooping()
         looper = nil
         player.removeAllItems()
         videoOutputs.withLock { $0 = [] }
-        currentSlot = nil
-        pixelBufferLock.withLockUnchecked { $0 = nil }
+    }
+
+    private func releaseCamera() {
+        if let old = camera.withLockUnchecked({ c -> CameraFeed? in defer { c = nil }; return c }) {
+            CameraFeed.release(old)
+        }
     }
 
     /// Updates playback rate smoothly to lock onto live Rekordbox BPM, and optionally applies
@@ -189,7 +212,8 @@ public final class VideoDeckPlayer: @unchecked Sendable {
         speedMultiplier: Double = 1.0,
         stutterDivision: Double? = nil
     ) {
-        guard let slot = currentSlot else { return }
+        // A live camera has no tempo or loop to follow.
+        guard let slot = currentSlot, !slot.isCamera else { return }
 
         let targetRate = Float(BeatMath.playbackRate(
             liveBPM: beat.bpm,
@@ -223,6 +247,14 @@ public final class VideoDeckPlayer: @unchecked Sendable {
     /// Samples the newest `IOSurface`-backed `CVPixelBuffer` for the current vsync host time.
     /// Never blocks; returns the last valid frame if no new video frame arrived on this vsync.
     public func copyLatestPixelBuffer(forHostTime hostTime: CFTimeInterval) -> CVPixelBuffer? {
+        if let feed = camera.withLockUnchecked({ $0 }) {
+            // Until the camera's first frame: the previous picture, so a pad press never flashes black.
+            if let frame = feed.latestPixelBuffer() {
+                lastValidPixelBuffer = frame
+                return frame
+            }
+            return pixelBufferLock.withLockUnchecked { $0 } ?? lastValidPixelBuffer
+        }
         let outputs = videoOutputs.withLock { $0 }
         for output in outputs {
             let itemTime = output.itemTime(forHostTime: hostTime)
