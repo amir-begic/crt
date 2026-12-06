@@ -90,7 +90,8 @@ final class CRTAppDelegate: NSObject, NSApplicationDelegate {
         )
         hostingView.sizingOptions = []
 
-        let window = NSWindow(
+        // ControlDeckWindow opens the deck's right-click menus (see `rightClickMenu`).
+        let window = ControlDeckWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 840),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,

@@ -181,6 +181,8 @@ public final class PerformanceEngineController: ObservableObject {
     private var hdmiMetalView: MetalSurfaceView?
     private var displayLink: CVDisplayLink?
     private var uiPollTimer: Timer?
+    /// The open or save panel on screen, if any (see `showFilePanel`).
+    private var openFilePanel: NSSavePanel?
     private var liveActivityToken: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
 
@@ -591,18 +593,17 @@ public final class PerformanceEngineController: ObservableObject {
             return
         }
 
-        afterCurrentEvent { [self] in runImportPanel(forGroup: group, padIndex: padIndex) }
-    }
-
-    private func runImportPanel(forGroup group: KO2Group, padIndex: Int) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.title = group == .b ? "Import Alpha Overlay (ProRes 4444)" : "Import Video Clip (ProRes 422 LT)"
+        showFilePanel(panel) { [self] in
+            if let url = panel.url { importVideo(from: url, forGroup: group, padIndex: padIndex) }
+        }
+    }
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
+    private func importVideo(from url: URL, forGroup group: KO2Group, padIndex: Int) {
         let preserveAlpha = (group == .b)
         importStatusMessage = "Converting \(url.lastPathComponent) to ProRes…"
         // The conversion takes a while; the set on screen may have changed by the time it's done.
@@ -1079,21 +1080,37 @@ public final class PerformanceEngineController: ObservableObject {
         }
     }
 
-    /// Runs `body` once the click (or menu choice) that asked for it has finished. A modal panel
-    /// run straight from a SwiftUI tap or menu action swallows that click's mouse-up, so SwiftUI
-    /// believes the button is still held and stops opening context menus until relaunch.
-    private func afterCurrentEvent(_ body: @escaping @MainActor () -> Void) {
-        DispatchQueue.main.async { body() }
+    /// Shows an open or save panel without a modal loop; `onChoose` runs when a file is chosen.
+    ///
+    /// The panels are asked for from SwiftUI menus and taps. `runModal()` there blocks while
+    /// the menu is still closing (or swallows the click's mouse-up), which leaves SwiftUI
+    /// believing a menu is open or a button held: right-click menus then stop opening until
+    /// another panel is opened and closed, or the app is relaunched. A panel shown with
+    /// `begin` lets the menu finish closing, and the deck stays usable while it is open.
+    private func showFilePanel(_ panel: NSSavePanel, onChoose: @escaping @MainActor () -> Void) {
+        // One panel at a time: asking again brings the open one to the front.
+        if let open = openFilePanel {
+            open.makeKeyAndOrderFront(nil)
+            return
+        }
+        openFilePanel = panel
+        panel.begin { [weak self] response in
+            MainActor.assumeIsolated {
+                self?.openFilePanel = nil
+                if response == .OK { onChoose() }
+            }
+        }
     }
 
     public func savePresetPanel() {
-        afterCurrentEvent { [self] in runSavePresetPanel() }
-    }
-
-    private func runSavePresetPanel() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(preset.name).\(ShowPreset.fileExtension)"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        showFilePanel(panel) { [self] in
+            if let url = panel.url { savePreset(to: url) }
+        }
+    }
+
+    private func savePreset(to url: URL) {
         do {
             preset.updatedAt = Date()
             try preset.save(to: url)
@@ -1110,8 +1127,7 @@ public final class PerformanceEngineController: ObservableObject {
     /// Picks `.crtset` files, adds them to the set list and switches to the first one on the
     /// next bar.
     public func loadPresetPanel() {
-        afterCurrentEvent { [self] in
-            let paths = chooseSetFiles()
+        chooseSetFiles { [self] paths in
             guard let first = paths.first else { return }
             addSets(paths: paths)
             switchToSet(first)
@@ -1122,18 +1138,17 @@ public final class PerformanceEngineController: ObservableObject {
 
     /// Adds `.crtset` files to the end of the set list (without switching).
     public func addSetsPanel() {
-        afterCurrentEvent { [self] in addSets(paths: chooseSetFiles()) }
+        chooseSetFiles { [self] paths in addSets(paths: paths) }
     }
 
-    private func chooseSetFiles() -> [String] {
+    private func chooseSetFiles(then use: @escaping @MainActor ([String]) -> Void) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         if let type = UTType(filenameExtension: ShowPreset.fileExtension) {
             panel.allowedContentTypes = [type]
         }
-        guard panel.runModal() == .OK else { return [] }
-        return panel.urls.map(\.path)
+        showFilePanel(panel) { use(panel.urls.map(\.path)) }
     }
 
     public func addSets(paths: [String]) {

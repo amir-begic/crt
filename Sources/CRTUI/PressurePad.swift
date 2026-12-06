@@ -17,7 +17,7 @@ enum PadPressure {
 }
 
 /// A transparent surface over a pad: press = start, Force Touch pressure = live strength,
-/// release = stop. Right-clicks (and control-clicks) pass through to the SwiftUI context menu.
+/// release = stop. Right-clicks (and control-clicks) pass through to the pad's right-click menu.
 struct PressurePadSurface: NSViewRepresentable {
     var onPress: (Float) -> Void
     var onPressure: (Float) -> Void
@@ -62,7 +62,7 @@ final class PressurePadView: NSView {
     /// Play the pad on the first click even when CRT isn't the active app.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    /// Let right-clicks and control-clicks fall through to the pad's SwiftUI context menu.
+    /// Let right-clicks and control-clicks fall through to the pad's menu (`rightClickMenu`).
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let event = NSApp.currentEvent {
             if event.type == .rightMouseDown || event.type == .rightMouseUp { return nil }
