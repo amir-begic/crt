@@ -121,6 +121,9 @@ public enum MIDIControlAction: Codable, Equatable, Hashable, Sendable {
     /// CC fires each time it crosses the middle upwards.
     case nextSet
     case previousSet
+    /// Start / stop recording the output and the set audio. A note toggles it; a CC toggles it
+    /// each time it crosses the middle upwards.
+    case toggleRecording
 }
 
 /// Single persisted MIDI Learn binding.

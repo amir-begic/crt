@@ -2,6 +2,7 @@ import AVFoundation
 import CoreAudio
 import CRTCore
 import Foundation
+import os
 
 /// Selectable audio source for `crt`.
 public enum AudioInputSourceKind: Equatable, Sendable {
@@ -40,6 +41,13 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
     private var aggregateDeviceID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
     private var ioProcID: AudioDeviceIOProcID?
     private var mixScratch: [Float] = Array(repeating: 0, count: 4096)
+    /// Gets each captured buffer while a recording runs.
+    private let recordingSink = OSAllocatedUnfairLock<AudioRecordingSink?>(initialState: nil)
+
+    /// Starts (or with nil, stops) handing the captured audio to a recorder.
+    public func setRecordingSink(_ sink: AudioRecordingSink?) {
+        recordingSink.withLock { $0 = sink }
+    }
 
     // Hardware Line-In fallback (CDJ mixer / audio interface / BlackHole)
     private var avEngine: AVAudioEngine?
@@ -247,6 +255,15 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
         let frameCount = min(floatCount / channels, mixScratch.count)
         guard frameCount > 0 else { return }
 
+        if let sink = recordingSink.withLock({ $0 }) {
+            let asbd = AudioStreamBasicDescription(
+                mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                mBytesPerPacket: UInt32(4 * channels), mFramesPerPacket: 1, mBytesPerFrame: UInt32(4 * channels),
+                mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0)
+            sink.appendAudio(bufferListPtr, frames: frameCount, format: asbd)
+        }
+
         let samples = rawData.assumingMemoryBound(to: Float.self)
         if channels == 1 {
             if dsp.process(samples: samples, count: frameCount, sampleRate: sampleRate, timestamp: timestamp) {
@@ -287,6 +304,9 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 256, format: format) { [weak self] buffer, time in
             guard let self = self, let chData = buffer.floatChannelData else { return }
             let frameCount = Int(buffer.frameLength)
+            if let sink = self.recordingSink.withLock({ $0 }) {
+                sink.appendAudio(buffer.audioBufferList, frames: frameCount, format: format.streamDescription.pointee)
+            }
             let timestamp = Double(time.sampleTime) / format.sampleRate
             if self.dsp.process(samples: chData[0], count: frameCount, sampleRate: format.sampleRate, timestamp: timestamp) {
                 self.analysisBuffer.publish(self.dsp.latestSnapshot)
