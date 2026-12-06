@@ -53,7 +53,7 @@ import Testing
         let engine = try MetalRenderEngine()
         let image = try PunchInRenderTests.testImage()
         let plain = try Self.render(engine, image: image, source: .none)
-        for source in SourceGeneratorKind.allCases where source != .none {
+        for source in SourceGeneratorKind.generators {
             let frame = try Self.render(engine, image: image, source: source)
             PunchInRenderTests.dump(frame, name: "source-\(source)")
             #expect(PunchInRenderTests.difference(frame, plain) > 5, "\(source) should replace the deck")
@@ -80,7 +80,7 @@ import Testing
         let engine = try MetalRenderEngine()
         let image = try PunchInRenderTests.testImage()
         let combos: [(SourceGeneratorKind, ProceduralGeneratorKind)] =
-            SourceGeneratorKind.allCases.filter { $0 != .none }.map { ($0, .none) }
+            SourceGeneratorKind.generators.map { ($0, .none) }
             + [(.plasma, .sparkle), (.plasma, .bitcrush), (.plasma, .windowCascade)]
         for (source, glitch) in combos {
             var look = MasterShaderParams()

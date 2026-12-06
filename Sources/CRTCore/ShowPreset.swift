@@ -49,8 +49,12 @@ public struct MediaSlot: Identifiable, Codable, Equatable, Sendable {
     /// Set for a live camera instead of a file: the capture device's `uniqueID`. The paths are
     /// then empty and the BPM, loop and duration fields don't apply.
     public var cameraDeviceID: String?
+    /// Mirror and zoom of a camera slot; nil = as it comes (sets saved before this existed).
+    public var cameraFraming: CameraFraming?
 
     public var isCamera: Bool { cameraDeviceID != nil }
+    /// The framing a camera slot is shown with.
+    public var framing: CameraFraming { cameraFraming ?? CameraFraming() }
 
     /// A pad that shows a live camera.
     public static func camera(deviceID: String, name: String, padIndex: Int) -> MediaSlot {
@@ -210,6 +214,8 @@ public struct ShowPreset: Identifiable, Codable, Equatable, Sendable {
     /// the field existed used layout 1 (wrong pad order, transport keys on Group D) and are
     /// migrated on load.
     public var midiPadLayout: Int = ShowPreset.currentMIDIPadLayout
+    /// The camera the source layer shows when its generator is "camera" (`padIndex` is unused).
+    public var sourceCamera: MediaSlot?
     public static let currentMIDIPadLayout = 4
     public static let defaultTypeFlashWords = ["crt", "louder", "again"]
 
@@ -397,6 +403,7 @@ extension ShowPreset {
         typeFlashWords = read(.typeFlashWords, typeFlashWords)
         autopilot = read(.autopilot, autopilot)
         sceneGlide = read(.sceneGlide, sceneGlide)
+        sourceCamera = read(.sourceCamera, sourceCamera)
         midiPadLayout = read(.midiPadLayout, 1)
         if midiPadLayout < 2 {
             midiMappings = Self.migrateLayout1PadMappings(midiMappings)

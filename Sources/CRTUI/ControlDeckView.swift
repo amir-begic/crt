@@ -2,6 +2,7 @@ import AppKit
 import CRTAudio
 import CRTClock
 import CRTCore
+import CRTMedia
 import CRTMIDI
 import CRTRender
 import SwiftUI
@@ -287,7 +288,10 @@ public struct ControlDeckView: View {
                             items: SourceGeneratorKind.allCases,
                             selection: engine.preset.shaderParams.sourceKind,
                             title: { $0.displayName.lowercased() },
-                            set: { kind in engine.commitPresetEdit { $0.shaderParams.sourceKind = kind } })
+                            set: { kind in engine.setSourceKind(kind) })
+                if engine.preset.shaderParams.sourceKind == .camera {
+                    sourceCameraRows
+                }
                 labeledMenu("blend",
                             items: OverlayBlendMode.allCases,
                             selection: engine.preset.shaderParams.sourceBlendMode,
@@ -519,6 +523,7 @@ public struct ControlDeckView: View {
             .contextMenu {
                 Button("load / replace clip…") { engine.importVideo(forGroup: .a, padIndex: padIndex) }
                 cameraMenu(group: .a, padIndex: padIndex)
+                if let slot, slot.isCamera { cameraFramingMenu(slot.framing) { engine.setCameraFraming($0, group: .a, padIndex: padIndex) } }
                 Button("midi learn pad") { engine.armMIDILearn(for: .triggerClipPad(padIndex), mode: .latch, label: "Clip Pad \(keyCap)") }
             }
 
@@ -542,6 +547,7 @@ public struct ControlDeckView: View {
             .contextMenu {
                 Button("load / replace overlay…") { engine.importVideo(forGroup: .b, padIndex: padIndex) }
                 cameraMenu(group: .b, padIndex: padIndex)
+                if let slot, slot.isCamera { cameraFramingMenu(slot.framing) { engine.setCameraFraming($0, group: .b, padIndex: padIndex) } }
                 Button("midi learn pad") { engine.armMIDILearn(for: .toggleOverlayPad(padIndex), mode: .toggle, label: "Overlay Pad \(keyCap)") }
             }
 
@@ -605,6 +611,65 @@ public struct ControlDeckView: View {
                     engine.assignCamera(camera, toGroup: group, padIndex: padIndex)
                 }
             }
+        }
+    }
+
+    /// "mirror" and "zoom ›" for a pad that holds a camera.
+    @ViewBuilder
+    private func cameraFramingMenu(_ framing: CameraFraming, set: @escaping (CameraFraming) -> Void) -> some View {
+        Button {
+            set(CameraFraming(mirrored: !framing.mirrored, zoom: framing.zoom))
+        } label: {
+            if framing.mirrored {
+                Label("mirror camera", systemImage: "checkmark")
+            } else {
+                Text("mirror camera")
+            }
+        }
+        Menu("camera zoom") {
+            ForEach(CameraFraming.zoomSteps, id: \.self) { zoom in
+                Button {
+                    set(CameraFraming(mirrored: framing.mirrored, zoom: zoom))
+                } label: {
+                    if zoom == framing.zoom {
+                        Label(Self.zoomTitle(zoom), systemImage: "checkmark")
+                    } else {
+                        Text(Self.zoomTitle(zoom))
+                    }
+                }
+            }
+        }
+    }
+
+    /// "1×", "1.25×"
+    static func zoomTitle(_ zoom: Float) -> String {
+        "\(zoom.formatted(.number.precision(.fractionLength(0...2))))×"
+    }
+
+    /// Under the source generator menu while it is "camera": which camera, mirror and zoom.
+    @ViewBuilder
+    private var sourceCameraRows: some View {
+        let slot = engine.preset.sourceCamera
+        let current = slot.flatMap { s in s.cameraDeviceID.map { CameraDevice(id: $0, name: s.displayName) } }
+        let framing = slot?.framing ?? CameraFraming()
+        // The chosen camera stays in the list while it's unplugged.
+        let devices = engine.cameras + (current.map { c in engine.cameras.contains { $0.id == c.id } ? [] : [c] } ?? [])
+        if let current {
+            labeledMenu("camera",
+                        items: devices,
+                        selection: devices.first { $0.id == current.id } ?? current,
+                        title: { $0.name.lowercased() },
+                        set: { engine.setSourceCamera($0) })
+            labeledMenu("mirror",
+                        items: [false, true],
+                        selection: framing.mirrored,
+                        title: { $0 ? "on" : "off" },
+                        set: { engine.setSourceCameraFraming(CameraFraming(mirrored: $0, zoom: framing.zoom)) })
+            labeledMenu("zoom",
+                        items: CameraFraming.zoomSteps,
+                        selection: framing.zoom,
+                        title: { Self.zoomTitle($0) },
+                        set: { engine.setSourceCameraFraming(CameraFraming(mirrored: framing.mirrored, zoom: $0)) })
         }
     }
 

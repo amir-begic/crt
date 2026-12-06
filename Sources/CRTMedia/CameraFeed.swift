@@ -5,9 +5,27 @@ import Foundation
 import os
 
 /// A capture device the user can put on a pad.
-public struct CameraDevice: Identifiable, Equatable, Sendable {
+public struct CameraDevice: Identifiable, Hashable, Sendable {
     public let id: String
     public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+/// One of a camera's capture formats, as far as choosing between them goes.
+public struct CameraCaptureFormat: Equatable, Sendable {
+    public let width: Int
+    public let height: Int
+    public let maxFrameRate: Double
+
+    public init(width: Int, height: Int, maxFrameRate: Double) {
+        self.width = width
+        self.height = height
+        self.maxFrameRate = maxFrameRate
+    }
 }
 
 /// A live camera as a frame source for the decks: always the newest frame, never a queue, so
@@ -22,7 +40,7 @@ public final class CameraFeed: @unchecked Sendable {
     // CVPixelBuffer isn't Sendable; the buffers are immutable IOSurface-backed frames published
     // under this lock (same reasoning as BankFrameZeroCache).
     private let latest = OSAllocatedUnfairLock<CVPixelBuffer?>(uncheckedState: nil)
-    private let sessionQueue: DispatchQueue
+    fileprivate let sessionQueue: DispatchQueue
     private let frameQueue: DispatchQueue
     private var session: AVCaptureSession?
     private var delegate: FrameDelegate?
@@ -85,6 +103,72 @@ public final class CameraFeed: @unchecked Sendable {
 
     static var runningFeedCount: Int { registry.withLockUnchecked { $0.count } }
 
+    // MARK: Capture format
+
+    /// Cameras don't capture above this: more than the output shows only costs GPU time.
+    private static let targetSize = OSAllocatedUnfairLock(initialState: (width: 1920, height: 1080))
+    /// Capturing faster than the output draws is wasted too.
+    static let maxFrameRate = 60.0
+    /// Slower formats are only used when a camera has nothing else.
+    static let minFrameRate = 24.0
+
+    /// The output's render size. Cameras that are running switch to the format that fits it.
+    public static func setTargetSize(width: Int, height: Int) {
+        let changed = targetSize.withLock { size -> Bool in
+            guard size.width != width || size.height != height else { return false }
+            size = (width, height)
+            return true
+        }
+        guard changed else { return }
+        let feeds = registry.withLockUnchecked { $0.values.map(\.feed) }
+        for feed in feeds {
+            feed.sessionQueue.async { feed.applyBestFormat() }
+        }
+    }
+
+    /// The format to capture in: the largest one at or below the output size (the highest
+    /// frame rate up to 60 fps breaks a tie), or the smallest one when all are larger. Formats
+    /// under 24 fps lose to any that reach it. Returns an index into `formats`.
+    public static func bestFormatIndex(_ formats: [CameraCaptureFormat], targetWidth: Int, targetHeight: Int) -> Int? {
+        let smooth = formats.indices.filter { formats[$0].maxFrameRate >= minFrameRate }
+        let candidates = smooth.isEmpty ? Array(formats.indices) : smooth
+        func area(_ i: Int) -> Int { formats[i].width * formats[i].height }
+        func rate(_ i: Int) -> Double { min(formats[i].maxFrameRate, maxFrameRate) }
+        let fitting = candidates.filter { formats[$0].width <= targetWidth && formats[$0].height <= targetHeight }
+        if !fitting.isEmpty {
+            return fitting.max { (area($0), rate($0)) < (area($1), rate($1)) }
+        }
+        return candidates.min { (area($0), -rate($0)) < (area($1), -rate($1)) }
+    }
+
+    /// Switches the device to the best format for the output size. Runs on `sessionQueue`.
+    private func applyBestFormat() {
+        guard let device = AVCaptureDevice(uniqueID: deviceID) else { return }
+        let formats = device.formats
+        let described = formats.map { format -> CameraCaptureFormat in
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let rate = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+            return CameraCaptureFormat(width: Int(size.width), height: Int(size.height), maxFrameRate: rate)
+        }
+        let target = Self.targetSize.withLock { $0 }
+        guard let index = Self.bestFormatIndex(described, targetWidth: target.width, targetHeight: target.height),
+              (try? device.lockForConfiguration()) != nil else { return }
+        defer { device.unlockForConfiguration() }
+        let format = formats[index]
+        if device.activeFormat != format { device.activeFormat = format }
+        // The fastest rate the format has, up to the output's.
+        let rates = format.videoSupportedFrameRateRanges
+        if let range = rates.filter({ $0.maxFrameRate <= Self.maxFrameRate + 0.5 }).max(by: { $0.maxFrameRate < $1.maxFrameRate })
+            ?? rates.min(by: { $0.maxFrameRate < $1.maxFrameRate }) {
+            let rate = min(range.maxFrameRate, Self.maxFrameRate)
+            if rate >= range.minFrameRate {
+                let duration = CMTime(value: 1000, timescale: CMTimeScale((rate * 1000).rounded()))
+                device.activeVideoMinFrameDuration = duration
+                device.activeVideoMaxFrameDuration = duration
+            }
+        }
+    }
+
     // MARK: Devices
 
     /// Cameras connected now: built-in, USB/external and Continuity Camera.
@@ -135,6 +219,9 @@ public final class CameraFeed: @unchecked Sendable {
 
         self.delegate = delegate
         self.session = session
+        // After the session is set up: choosing a format puts the session on "input priority",
+        // replacing the `.high` preset (which stays if the device can't be locked).
+        applyBestFormat()
         session.startRunning()
     }
 

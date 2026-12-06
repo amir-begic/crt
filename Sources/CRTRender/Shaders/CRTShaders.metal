@@ -89,6 +89,7 @@ struct FrameUniforms {
     float segmentCellScale;   // SEGMENT cell size at 1080p (1 = 12x20 px)
     float xrayAmount;         // X-RAY punch-in: 0 = off, 1 = full negative
     float xraySmear;          // X-RAY smear length, fraction of the screen height
+    int   hasSourceCamera;    // the source layer's camera has a picture (sourceKind 8)
 };
 
 struct VertexOut {
@@ -407,12 +408,19 @@ static inline float3 genLiquidChrome(float2 uv, constant FrameUniforms& u) {
 }
 
 /// Blends the selected source generator over `col` (no-op when the source layer is off).
-static inline float3 applySource(float3 col, float2 uv, constant FrameUniforms& u) {
+static inline float3 applySource(
+    float3 col, float2 uv, constant FrameUniforms& u, texture2d<float> cameraTex, sampler s
+) {
     if (u.sourceKind == 0 || u.sourceOpacity <= 0.001) {
         return col;
     }
     float3 src;
     switch (u.sourceKind) {
+        case 8:
+            // A live camera; nothing until its first frame.
+            if (u.hasSourceCamera == 0) { return col; }
+            src = cameraTex.sample(s, uv).rgb;
+            break;
         case 1: src = fallbackPlasma(uv, u); break;
         case 2: src = genMoire(uv, u); break;
         case 3: src = genAcidTunnel(uv, u); break;
@@ -441,11 +449,11 @@ static inline float2 hash22(float2 p) {
 /// source layer on top, so glitches that resample the scene also process the source.
 static inline float3 sampleScene(
     float2 uv, constant FrameUniforms& u,
-    texture2d<float> deckA, texture2d<float> deckB, sampler s
+    texture2d<float> deckA, texture2d<float> deckB, texture2d<float> sourceCamera, sampler s
 ) {
     float3 a = u.hasDeckA != 0 ? deckA.sample(s, uv).rgb : fallbackPlasma(uv, u);
     float3 b = u.hasDeckB != 0 ? deckB.sample(s, uv).rgb : fallbackPlasma(uv + float2(0.15, -0.1), u);
-    return applySource(mix(a, b, smoothstep(0.0, 1.0, saturate(u.crossfader))), uv, u);
+    return applySource(mix(a, b, smoothstep(0.0, 1.0, saturate(u.crossfader))), uv, u, sourceCamera, s);
 }
 
 // 1. Datamosh: blocks keep dragging the previous frame along a motion vector, like P-frames applied
@@ -486,7 +494,7 @@ static inline float bayer4(float2 cell) {
 //    that rotates every bar. Pixel size jumps on the beat; snares tear horizontal strips.
 static inline float3 genBitcrush(
     float2 uv, constant FrameUniforms& u,
-    texture2d<float> deckA, texture2d<float> deckB, sampler nearSamp
+    texture2d<float> deckA, texture2d<float> deckB, texture2d<float> sourceCamera, sampler nearSamp
 ) {
     float2 res = float2(u.resolutionX, u.resolutionY);
     const float sizes[5] = { 4.0, 6.0, 8.0, 12.0, 16.0 };
@@ -502,9 +510,9 @@ static inline float3 genBitcrush(
     float2 cuv = (cell + 0.5) * px / res;
     float split = tear * 0.01;
     float3 c = float3(
-        sampleScene(cuv + float2(split, 0.0), u, deckA, deckB, nearSamp).r,
-        sampleScene(cuv, u, deckA, deckB, nearSamp).g,
-        sampleScene(cuv - float2(split, 0.0), u, deckA, deckB, nearSamp).b
+        sampleScene(cuv + float2(split, 0.0), u, deckA, deckB, sourceCamera, nearSamp).r,
+        sampleScene(cuv, u, deckA, deckB, sourceCamera, nearSamp).g,
+        sampleScene(cuv - float2(split, 0.0), u, deckA, deckB, sourceCamera, nearSamp).b
     );
 
     // Perceptual luminance + dither -> palette index.
@@ -531,7 +539,8 @@ static inline float3 genBitcrush(
 //    from the spectrum; the direction flips between down and sideways every bar.
 static inline float3 genPixelDrip(
     float2 uv, float3 baseCol, constant FrameUniforms& u,
-    texture2d<float> deckA, texture2d<float> deckB, texture1d<float> spectrumTex, sampler s
+    texture2d<float> deckA, texture2d<float> deckB, texture2d<float> sourceCamera,
+    texture1d<float> spectrumTex, sampler s
 ) {
     float2 res = float2(u.resolutionX, u.resolutionY);
     bool sideways = hash12(float2(floor(u.beatPosition / 4.0), 5.0)) > 0.5;
@@ -549,7 +558,7 @@ static inline float3 genPixelDrip(
     float bestScore = luminance(baseCol);
     for (int i = 1; i <= 16; i++) {
         float t = float(i) / 16.0;
-        float3 c = sampleScene(uv - dir * t * len, u, deckA, deckB, s);
+        float3 c = sampleScene(uv - dir * t * len, u, deckA, deckB, sourceCamera, s);
         float l = luminance(c);
         float score = l * (1.0 - t * 0.6);
         if (l > threshold && score > bestScore) {
@@ -613,7 +622,7 @@ static inline float3 genSparkle(float2 uv, float3 baseCol, constant FrameUniform
 //    8th note, resetting each bar. Drops add extra windows.
 static inline float3 genWindowCascade(
     float2 uv, float3 baseCol, constant FrameUniforms& u,
-    texture2d<float> deckA, texture2d<float> deckB, sampler s
+    texture2d<float> deckA, texture2d<float> deckB, texture2d<float> sourceCamera, sampler s
 ) {
     float2 res = float2(u.resolutionX, u.resolutionY);
     float bar = floor(u.beatPosition / 4.0);
@@ -658,7 +667,7 @@ static inline float3 genWindowCascade(
             }
         } else {
             float2 content = float2(local.x, (local.y - titleH) / (1.0 - titleH));
-            w = sampleScene(content, u, deckA, deckB, s) * (0.55 + 0.45 * float(k + 1) / float(count));
+            w = sampleScene(content, u, deckA, deckB, sourceCamera, s) * (0.55 + 0.45 * float(k + 1) / float(count));
         }
         // 2 px light frame.
         float2 edge = min(local, 1.0 - local) / onePx;
@@ -680,7 +689,8 @@ fragment float4 composite_decks_fragment(
     texture2d<float> overlayTex [[texture(2)]],
     texture1d<float> waveformTex [[texture(3)]],
     texture1d<float> spectrumTex [[texture(4)]],
-    texture2d<float> prevFeedbackTex [[texture(5)]]
+    texture2d<float> prevFeedbackTex [[texture(5)]],
+    texture2d<float> sourceCameraTex [[texture(6)]]
 ) {
     constexpr sampler linSamp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
@@ -718,7 +728,7 @@ fragment float4 composite_decks_fragment(
     }
 
     // Layer 1B: Generative source layer (plasma family)
-    baseCol = applySource(baseCol, uv, u);
+    baseCol = applySource(baseCol, uv, u, sourceCameraTex, linSamp);
 
     // Layer 2A: ProRes 4444 Alpha Video / Image Overlay
     if (u.hasOverlay != 0 && u.overlayOpacity > 0.001) {
@@ -732,10 +742,10 @@ fragment float4 composite_decks_fragment(
         float3 glitched = baseCol;
         switch (u.proceduralKind) {
             case 1: glitched = genDatamosh(uv, baseCol, u, prevFeedbackTex, linSamp); break;
-            case 2: glitched = genBitcrush(uv, u, deckATex, deckBTex, nearSamp); break;
-            case 3: glitched = genPixelDrip(uv, baseCol, u, deckATex, deckBTex, spectrumTex, linSamp); break;
+            case 2: glitched = genBitcrush(uv, u, deckATex, deckBTex, sourceCameraTex, nearSamp); break;
+            case 3: glitched = genPixelDrip(uv, baseCol, u, deckATex, deckBTex, sourceCameraTex, spectrumTex, linSamp); break;
             case 4: glitched = genSparkle(uv, baseCol, u); break;
-            case 5: glitched = genWindowCascade(uv, baseCol, u, deckATex, deckBTex, linSamp); break;
+            case 5: glitched = genWindowCascade(uv, baseCol, u, deckATex, deckBTex, sourceCameraTex, linSamp); break;
             default: break;
         }
         baseCol = mix(baseCol, glitched, u.proceduralOpacity);
@@ -1329,6 +1339,21 @@ fragment float4 master_fx_fragment(
     // 11. Highlight rolloff + Master Dimmer (Blackout) in linear light, then sRGB encode
     col = highlightRolloff(max(col, float3(0.0))) * u.masterDimmer;
     return float4(linearToSRGB(col), 1.0);
+}
+
+// MARK: - Pass 0: Camera framing (crop to the output's shape, mirror, zoom)
+
+struct CameraFitUniforms {
+    float2 scale;   // part of the camera picture shown, around its centre; negative x mirrors
+};
+
+fragment float4 camera_fit_fragment(
+    VertexOut in [[stage_in]],
+    constant CameraFitUniforms& fit [[buffer(0)]],
+    texture2d<float> cameraTex [[texture(0)]]
+) {
+    constexpr sampler linSamp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    return cameraTex.sample(linSamp, 0.5 + (in.uv - 0.5) * fit.scale);
 }
 
 // MARK: - Pass 4: Zero-Copy Aspect-Preserving Output Blit (HDMI & Control Preview)

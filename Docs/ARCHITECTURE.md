@@ -25,6 +25,9 @@
    - `ProResCacheManager` transcodes imported clips in the background (`utility` QoS) with `AVAssetReader` / `AVAssetWriter` to intra-frame **ProRes 422 LT/Proxy** (decks) or **ProRes 4444** (overlays with alpha), and makes a thumbnail. LIVE LOCK refuses new transcodes.
    - `VideoDeckPlayer` plays a slot with `AVPlayer` + `AVPlayerLooper`. Frames come from `AVPlayerItemVideoOutput` as IOSurface-backed 8-bit BGRA `CVPixelBuffer`s.
    - A clip or overlay pad can hold a live camera instead of a file (`MediaSlot.cameraDeviceID`, set from the pad's right-click menu). `CameraFeed` runs one `AVCaptureSession` per camera, shared by every deck showing it, and keeps only the newest BGRA IOSurface frame, so the decks, blends and FX treat it like a clip. A camera that's unplugged leaves its last frame on screen and is picked up again when it comes back.
+     - The source layer can show a camera too: generator `camera` with `ShowPreset.sourceCamera`. It has its own deck, which runs only while the layer shows it (and for about 2 s after, so a scene that comes back doesn't restart the camera).
+     - Framing (`CameraFraming`, per pad and for the source layer): a camera is always cropped to the output's shape, never stretched, and can be mirrored and zoomed (1–4×). The renderer does this in a pass before the composite (`camera_fit_fragment`) into a texture per input, so the composite shader samples a camera like a file.
+     - Capture format: the largest one at or below the render size, at the highest frame rate up to 60 fps (`CameraFeed.bestFormatIndex`); it follows the output resolution setting.
    - `BankFrameZeroCache` decodes each slot's first frame ahead of time, so a clip switch shows the new picture immediately; motion follows once the new player item is ready. Beat stutter re-seeks the player, so loop points can land a few ms late.
    - `TestKitGenerator` writes the labelled test media for the `--test-kit` launch flag.
 

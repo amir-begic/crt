@@ -70,4 +70,61 @@ import Testing
         await cache.prewarmAndWait(slots: [slot])
         #expect(cache.frameZero(for: slot.id) == nil)
     }
+
+    /// A deck says how its camera is framed, so the renderer can crop, mirror and zoom it; a
+    /// clip file has no framing and is shown as it is.
+    @Test func deckReportsItsCamerasFraming() {
+        let deck = VideoDeckPlayer(name: "test")
+        defer { deck.stop() }
+        #expect(deck.cameraFraming == nil)
+        var slot = MediaSlot.camera(deviceID: "cam-4", name: "Cam", padIndex: 0)
+        deck.load(slot: slot)
+        #expect(deck.cameraFraming == CameraFraming())
+        slot.cameraFraming = CameraFraming(mirrored: true, zoom: 2)
+        deck.load(slot: slot)
+        #expect(deck.cameraFraming == CameraFraming(mirrored: true, zoom: 2))
+        #expect(CameraFeed.runningFeedCount == 1, "changing the framing keeps the same feed")
+        deck.load(slot: MediaSlot(padIndex: 1, displayName: "clip", sourcePath: "/nonexistent.mov"))
+        #expect(deck.cameraFraming == nil)
+    }
+
+    // MARK: Capture format
+
+    static let formats = [
+        CameraCaptureFormat(width: 640, height: 480, maxFrameRate: 30),
+        CameraCaptureFormat(width: 1280, height: 720, maxFrameRate: 30),
+        CameraCaptureFormat(width: 1280, height: 720, maxFrameRate: 60),
+        CameraCaptureFormat(width: 1920, height: 1080, maxFrameRate: 30),
+        CameraCaptureFormat(width: 3840, height: 2160, maxFrameRate: 30),
+    ]
+
+    @Test func capturesAtTheLargestFormatTheOutputCanShow() {
+        #expect(CameraFeed.bestFormatIndex(Self.formats, targetWidth: 1920, targetHeight: 1080) == 3)
+        #expect(CameraFeed.bestFormatIndex(Self.formats, targetWidth: 3840, targetHeight: 2160) == 4)
+        // A 1440p output: 1080p is the largest that fits, not 4K.
+        #expect(CameraFeed.bestFormatIndex(Self.formats, targetWidth: 2560, targetHeight: 1440) == 3)
+    }
+
+    @Test func atTheSameSizeTheFasterFormatWins() {
+        #expect(CameraFeed.bestFormatIndex(Self.formats, targetWidth: 1280, targetHeight: 720) == 2)
+        // Above 60 fps is no better than 60: the first of the two stays.
+        let fast = [CameraCaptureFormat(width: 1280, height: 720, maxFrameRate: 60),
+                    CameraCaptureFormat(width: 1280, height: 720, maxFrameRate: 120)]
+        #expect(CameraFeed.bestFormatIndex(fast, targetWidth: 1280, targetHeight: 720) == 0)
+    }
+
+    @Test func aCameraWithOnlyLargerFormatsUsesItsSmallest() {
+        let large = [CameraCaptureFormat(width: 3840, height: 2160, maxFrameRate: 30),
+                     CameraCaptureFormat(width: 2560, height: 1440, maxFrameRate: 30)]
+        #expect(CameraFeed.bestFormatIndex(large, targetWidth: 1280, targetHeight: 720) == 1)
+    }
+
+    @Test func slowFormatsAreTheLastResort() {
+        let formats = [CameraCaptureFormat(width: 1920, height: 1080, maxFrameRate: 5),
+                       CameraCaptureFormat(width: 1280, height: 720, maxFrameRate: 30)]
+        #expect(CameraFeed.bestFormatIndex(formats, targetWidth: 1920, targetHeight: 1080) == 1)
+        let onlySlow = [CameraCaptureFormat(width: 1920, height: 1080, maxFrameRate: 5)]
+        #expect(CameraFeed.bestFormatIndex(onlySlow, targetWidth: 1920, targetHeight: 1080) == 0)
+        #expect(CameraFeed.bestFormatIndex([], targetWidth: 1920, targetHeight: 1080) == nil)
+    }
 }

@@ -82,6 +82,7 @@ public struct PaletteColor: Codable, Equatable, Sendable {
 
 /// Generative source layers (the plasma family). Unlike the glitch generators they draw their own
 /// image, blended over the decks before the overlay, so a glitch generator can process them.
+/// `camera` puts a live camera on the layer instead (`ShowPreset.sourceCamera`).
 public enum SourceGeneratorKind: Int32, Codable, CaseIterable, Sendable {
     case none       = 0
     case plasma     = 1
@@ -91,6 +92,10 @@ public enum SourceGeneratorKind: Int32, Codable, CaseIterable, Sendable {
     case meltField  = 5
     case corruptGradient = 6
     case liquidChrome = 7
+    case camera = 8
+
+    /// The kinds that draw their own picture (everything but off and the camera).
+    public static let generators: [SourceGeneratorKind] = allCases.filter { $0 != .none && $0 != .camera }
 
     public var displayName: String {
         switch self {
@@ -102,6 +107,7 @@ public enum SourceGeneratorKind: Int32, Codable, CaseIterable, Sendable {
         case .meltField:  return "Melt Field"
         case .corruptGradient: return "Corrupt Gradient"
         case .liquidChrome: return "Liquid Chrome"
+        case .camera: return "Camera"
         }
     }
 }

@@ -96,6 +96,7 @@ public struct MetalFrameUniforms {
     public var segmentCellScale: Float = 2
     public var xrayAmount: Float = 0
     public var xraySmear: Float = 0
+    public var hasSourceCamera: Int32 = 0
 
     public init() {}
 }
@@ -208,6 +209,40 @@ public final class MetalSurfaceView: NSView {
 
 /// 16-bit linear HDR (`rgba16Float`) Metal 3 Render Graph for Apple Silicon.
 ///
+/// A frame's zero-copy textures, kept until the GPU is done with them. It holds their cache too
+/// and lets the textures go first: a texture released after its cache is gone crashes in
+/// CoreVideo (an engine can be deallocated while its last frame is still on the GPU).
+private final class FrameTextures: @unchecked Sendable {
+    private var textures: [CVMetalTexture?]
+    private let cache: CVMetalTextureCache?
+
+    init(textures: [CVMetalTexture?], cache: CVMetalTextureCache?) {
+        self.textures = textures
+        self.cache = cache
+    }
+
+    deinit {
+        textures.removeAll()
+    }
+}
+
+/// Which of a frame's inputs are live cameras, and how each is framed. nil = a file, shown as
+/// it is.
+public struct CameraInputs: Sendable {
+    public var deckA: CameraFraming?
+    public var deckB: CameraFraming?
+    public var overlay: CameraFraming?
+    public var source: CameraFraming?
+
+    public init(deckA: CameraFraming? = nil, deckB: CameraFraming? = nil,
+                overlay: CameraFraming? = nil, source: CameraFraming? = nil) {
+        self.deckA = deckA
+        self.deckB = deckB
+        self.overlay = overlay
+        self.source = source
+    }
+}
+
 /// Renders the full dual-deck + overlay + procedural + feedback + CRT master pipeline ONCE
 /// per vsync inside a single `MTLCommandBuffer`, then zero-copy blits to both the external
 /// HDMI fullscreen output layer and the Control Deck preview.
@@ -245,6 +280,12 @@ public final class MetalRenderEngine: @unchecked Sendable {
     private var feedbackTextures: [MTLTexture] = []
     private var feedbackPingIndex: Int = 0
     private var masterOutputTexture: MTLTexture!
+    /// Camera inputs after framing, one per input (deck A, deck B, overlay, source layer); made
+    /// when a camera is first shown there. sRGB like the deck textures, so sampling decodes.
+    private var cameraTextures: [MTLTexture?] = [nil, nil, nil, nil]
+    private let cameraFitPipeline: MTLRenderPipelineState
+    static let cameraFormat: MTLPixelFormat = .bgra8Unorm_srgb
+    static let maxCameraWidth = 1920
 
     // 1x1 black placeholder texture + 1D audio textures
     private let blackPlaceholderTexture: MTLTexture
@@ -302,6 +343,9 @@ public final class MetalRenderEngine: @unchecked Sendable {
         )
         self.blitPipeline = try Self.makePipeline(
             device: gpu, library: library, fragment: "blit_output_fragment", pixelFormat: .bgra8Unorm
+        )
+        self.cameraFitPipeline = try Self.makePipeline(
+            device: gpu, library: library, fragment: "camera_fit_fragment", pixelFormat: Self.cameraFormat
         )
         self.historyPipeline = try Self.makePipeline(
             device: gpu, library: library, fragment: "history_copy_fragment", pixelFormat: Self.historyFormat
@@ -422,7 +466,9 @@ public final class MetalRenderEngine: @unchecked Sendable {
         beat: BeatSnapshot,
         deckABuffer: CVPixelBuffer?,
         deckBBuffer: CVPixelBuffer?,
-        overlayBuffer: CVPixelBuffer?
+        overlayBuffer: CVPixelBuffer?,
+        sourceCameraBuffer: CVPixelBuffer? = nil,
+        cameras: CameraInputs = CameraInputs()
     ) {
         applyPendingRenderSize()
         // Count frames over ~0.5 s windows: a stable, true frame rate rather than an average
@@ -464,9 +510,12 @@ public final class MetalRenderEngine: @unchecked Sendable {
         let cvTexB = deckBBuffer.flatMap { makeZeroCopyTexture(from: $0) }
         let cvTexOv = overlayBuffer.flatMap { makeZeroCopyTexture(from: $0) }
 
-        let texA = cvTexA.flatMap { CVMetalTextureGetTexture($0) }
-        let texB = cvTexB.flatMap { CVMetalTextureGetTexture($0) }
-        let texOv = cvTexOv.flatMap { CVMetalTextureGetTexture($0) }
+        let cvTexSrc = sourceCameraBuffer.flatMap { makeZeroCopyTexture(from: $0) }
+
+        var texA = cvTexA.flatMap { CVMetalTextureGetTexture($0) }
+        var texB = cvTexB.flatMap { CVMetalTextureGetTexture($0) }
+        var texOv = cvTexOv.flatMap { CVMetalTextureGetTexture($0) }
+        var texSrc = cvTexSrc.flatMap { CVMetalTextureGetTexture($0) }
 
         // 3. Populate per-frame GPU uniform struct
         var uniforms = MetalFrameUniforms()
@@ -551,6 +600,14 @@ public final class MetalRenderEngine: @unchecked Sendable {
 
         guard let cmdBuffer = commandQueue.makeCommandBuffer() else { return }
 
+        // Pass 0: Camera inputs, cropped to the output's shape (mirror, zoom) -> cameraTextures.
+        // Files skip this: they are sampled as they are.
+        texA = fitCamera(texA, framing: cameras.deckA, slot: 0, cmdBuffer: cmdBuffer)
+        texB = fitCamera(texB, framing: cameras.deckB, slot: 1, cmdBuffer: cmdBuffer)
+        texOv = fitCamera(texOv, framing: cameras.overlay, slot: 2, cmdBuffer: cmdBuffer)
+        texSrc = fitCamera(texSrc, framing: cameras.source, slot: 3, cmdBuffer: cmdBuffer)
+        uniforms.hasSourceCamera = texSrc != nil ? 1 : 0
+
         let prevFeedback = feedbackTextures[feedbackPingIndex]
         let nextFeedback = feedbackTextures[1 - feedbackPingIndex]
 
@@ -564,6 +621,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
             enc.setFragmentTexture(waveformTexture, index: 3)
             enc.setFragmentTexture(spectrumTexture, index: 4)
             enc.setFragmentTexture(prevFeedback, index: 5)
+            enc.setFragmentTexture(texSrc ?? blackPlaceholderTexture, index: 6)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         }
@@ -650,7 +708,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
         }
 
         // Keep CVMetalTexture wrappers alive until GPU completes command buffer
-        let retainedCV = [cvTexA, cvTexB, cvTexOv, recordTexture]
+        let retainedCV = FrameTextures(textures: [cvTexA, cvTexB, cvTexOv, cvTexSrc, recordTexture], cache: textureCache)
         let fpsSnapshot = smoothedFPS
         let w = renderWidth
         let h = renderHeight
@@ -753,7 +811,37 @@ public final class MetalRenderEngine: @unchecked Sendable {
 
     // MARK: - Private Metal Helpers
 
+    /// Draws a camera frame into this input's own texture, cropped to the output's shape and
+    /// mirrored / zoomed as `framing` says. Without a framing (a file) the texture is returned
+    /// as it is.
+    private func fitCamera(_ texture: MTLTexture?, framing: CameraFraming?, slot: Int, cmdBuffer: MTLCommandBuffer) -> MTLTexture? {
+        guard let texture, let framing else { return texture }
+        if cameraTextures[slot] == nil {
+            // The output's shape, no larger than 1080p: cameras rarely deliver more.
+            let width = min(renderWidth, Self.maxCameraWidth)
+            let height = max(2, Int((Double(width) * Double(renderHeight) / Double(renderWidth)).rounded()))
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: Self.cameraFormat, width: width, height: height, mipmapped: false)
+            desc.usage = [.renderTarget, .shaderRead]
+            desc.storageMode = .private
+            cameraTextures[slot] = device.makeTexture(descriptor: desc)
+        }
+        guard let target = cameraTextures[slot],
+              let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: target) else { return texture }
+        let scale = framing.sampleScale(sourceWidth: texture.width, sourceHeight: texture.height,
+                                        outputWidth: renderWidth, outputHeight: renderHeight)
+        var fit = SIMD2<Float>(scale.x, scale.y)
+        enc.setRenderPipelineState(cameraFitPipeline)
+        enc.setFragmentBytes(&fit, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+        enc.setFragmentTexture(texture, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+        return target
+    }
+
     private func allocateRenderTargets(width: Int, height: Int) {
+        // The camera textures follow the output's shape; they are made again when next used.
+        cameraTextures = [nil, nil, nil, nil]
         self.renderWidth = width
         self.renderHeight = height
 

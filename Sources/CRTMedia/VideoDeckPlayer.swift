@@ -99,6 +99,11 @@ public final class VideoDeckPlayer: @unchecked Sendable {
     private var currentSlot: MediaSlot?
     /// The live camera this deck shows, when its slot is a camera instead of a file.
     private let camera = OSAllocatedUnfairLock<CameraFeed?>(uncheckedState: nil)
+    private let framing = OSAllocatedUnfairLock<CameraFraming?>(initialState: nil)
+
+    /// Mirror and zoom of the camera this deck shows; nil while it plays a file. Read on the
+    /// render thread with each frame.
+    public var cameraFraming: CameraFraming? { framing.withLock { $0 } }
 
     private var lastValidPixelBuffer: CVPixelBuffer?
     private var currentRate: Float = 1.0
@@ -128,6 +133,7 @@ public final class VideoDeckPlayer: @unchecked Sendable {
             lastValidPixelBuffer = f0
         }
 
+        framing.withLock { $0 = slot.isCamera ? slot.framing : nil }
         if let deviceID = slot.cameraDeviceID {
             stopPlayer()
             let feed = CameraFeed.acquire(deviceID: deviceID)
@@ -186,6 +192,7 @@ public final class VideoDeckPlayer: @unchecked Sendable {
     public func stop() {
         stopPlayer()
         releaseCamera()
+        framing.withLock { $0 = nil }
         currentSlot = nil
         pixelBufferLock.withLockUnchecked { $0 = nil }
     }

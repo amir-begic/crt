@@ -29,6 +29,14 @@ public final class PerformanceEngineController: ObservableObject {
     public let deckA = VideoDeckPlayer(name: "Deck A")
     public let deckB = VideoDeckPlayer(name: "Deck B")
     public let overlayDeck = VideoDeckPlayer(name: "Overlay")
+    /// The source layer's camera; runs only while the layer shows it. Loaded and stopped on the
+    /// render thread.
+    public let sourceCameraDeck = VideoDeckPlayer(name: "Source camera")
+    /// Render thread only: frames since the source layer last showed its camera.
+    nonisolated(unsafe) private var sourceCameraIdleFrames = 0
+    /// The camera keeps running this long after the layer stops showing it (about 2 s), so a
+    /// scene that goes away and comes back doesn't restart it.
+    nonisolated static let sourceCameraLingerFrames = 120
 
     // Published live UI state (updated at ~30 Hz for smooth zero-jank SwiftUI meters)
     @Published public var preset: ShowPreset = ShowPreset()
@@ -206,6 +214,7 @@ public final class PerformanceEngineController: ObservableObject {
         deckA.stop()
         deckB.stop()
         overlayDeck.stop()
+        sourceCameraDeck.stop()
     }
 
     // MARK: - LIVE LOCK Mode (Gig Safety)
@@ -348,6 +357,8 @@ public final class PerformanceEngineController: ObservableObject {
             size = (outputResolution.width, outputResolution.height)
         }
         renderEngine.setRenderResolution(width: size.width, height: size.height)
+        // Cameras capture at or below what the output shows.
+        CameraFeed.setTargetSize(width: size.width, height: size.height)
     }
 
     // MARK: - Autopilot
@@ -753,6 +764,62 @@ public final class PerformanceEngineController: ObservableObject {
         }
     }
 
+    /// Mirror and zoom of the camera on a clip (A) or overlay (B) pad. A pad that's playing
+    /// changes at once.
+    public func setCameraFraming(_ framing: CameraFraming, group: KO2Group, padIndex: Int) {
+        guard group == .a || group == .b else { return }
+        let path: WritableKeyPath<ShowPreset, [MediaSlot]> = group == .a ? \.clipSlots : \.overlaySlots
+        guard let index = preset[keyPath: path].firstIndex(where: { $0.padIndex == padIndex && $0.isCamera }) else { return }
+        preset[keyPath: path][index].cameraFraming = framing
+        let slot = preset[keyPath: path][index]
+        syncPresetToBridge()
+        if group == .b, activeOverlayPad == padIndex {
+            overlayDeck.load(slot: slot)
+        } else if group == .a {
+            // Whichever deck shows this pad (during a crossfade it can be either).
+            for deck in [deckA, deckB] where deck.loadedSlot?.id == slot.id { deck.load(slot: slot) }
+        }
+    }
+
+    /// The source layer's generator. "Camera" without a camera chosen yet takes the first one
+    /// connected.
+    public func setSourceKind(_ kind: SourceGeneratorKind) {
+        if kind == .camera, preset.sourceCamera == nil {
+            guard let first = cameras.first else {
+                importStatusMessage = "No camera connected"
+                return
+            }
+            setSourceCamera(first)
+            return
+        }
+        commitPresetEdit { $0.shaderParams.sourceKind = kind }
+    }
+
+    /// Puts a live camera on the source layer, asking for camera access the first time. The
+    /// framing already set for the layer is kept.
+    public func setSourceCamera(_ camera: CameraDevice) {
+        Task {
+            guard await CameraFeed.requestAccess() else {
+                importStatusMessage = "Camera access is off: allow CRT in System Settings › Privacy & Security › Camera"
+                return
+            }
+            var slot = MediaSlot.camera(deviceID: camera.id, name: camera.name, padIndex: 0)
+            slot.cameraFraming = preset.sourceCamera?.cameraFraming
+            commitPresetEdit {
+                $0.sourceCamera = slot
+                $0.shaderParams.sourceKind = .camera
+                if $0.shaderParams.sourceOpacity < 0.01 { $0.shaderParams.sourceOpacity = 1 }
+            }
+            importStatusMessage = "Camera on the source layer: \(camera.name)"
+        }
+    }
+
+    /// Mirror and zoom of the source layer's camera.
+    public func setSourceCameraFraming(_ framing: CameraFraming) {
+        guard preset.sourceCamera != nil else { return }
+        commitPresetEdit { $0.sourceCamera?.cameraFraming = framing }
+    }
+
     /// A clip pad pressed by hand (pauses clip/scene autopilot for a phrase).
     public func triggerClipPad(_ padIndex: Int) {
         bridgeLock.withLock { $0.lookAutopilot.noteManualChange() }
@@ -912,7 +979,7 @@ public final class PerformanceEngineController: ObservableObject {
                 let kit = try await TestKitGenerator.make()
                 let caps = TestKitGenerator.keyCaps
                 let generators = ProceduralGeneratorKind.allCases
-                let sources = SourceGeneratorKind.allCases.filter { $0 != .none }
+                let sources = SourceGeneratorKind.generators
                 // Blend/opacity pairs that keep the clip underneath visible.
                 let sourceBlends: [(OverlayBlendMode, Float)] = [(.screen, 1), (.difference, 1), (.normal, 0.6), (.add, 0.7)]
                 let morphs = MorphTransitionMode.allCases
@@ -1218,7 +1285,7 @@ public final class PerformanceEngineController: ObservableObject {
         // Under the lock: only advance the crossfade and copy the inputs (a small struct plus
         // copy-on-write arrays/dictionaries). The evaluation runs after the lock is released, so
         // main-thread edits never wait on it.
-        let (baseParams, routes, punchIns, speedMult, lookAction, typeUnderText) = bridgeLock.withLock { state in
+        let (baseParams, routes, punchIns, speedMult, lookAction, typeUnderText, sourceCamera) = bridgeLock.withLock { state in
             // Autopilot decides on the beat grid; its hit joins the manual punch-ins (a manual
             // hit of the same effect wins).
             state.autopilot.step(beat: beat, audio: audio, settings: state.preset.autopilot,
@@ -1247,7 +1314,8 @@ public final class PerformanceEngineController: ObservableObject {
                 if t >= 1 { state.sceneGlide = nil } else { params = glide.from.gliding(to: params, t: t) }
             }
             params.crossfader = state.crossfadeCurrent
-            return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier, lookAction, typeUnderText)
+            return (params, state.preset.modulationRoutes, punchIns, state.speedMultiplier, lookAction, typeUnderText,
+                    state.preset.sourceCamera)
         }
 
         // Clip/scene autopilot: it decides on beat 1 of a bar, so a clip switches right away.
@@ -1276,6 +1344,9 @@ public final class PerformanceEngineController: ObservableObject {
         let bufA = deckA.copyLatestPixelBuffer(forHostTime: mediaTime)
         let bufB = deckB.copyLatestPixelBuffer(forHostTime: mediaTime)
         let bufOv = overlayDeck.copyLatestPixelBuffer(forHostTime: mediaTime)
+        let showsSourceCamera = finalParams.sourceKind == .camera && finalParams.sourceOpacity > 0.001
+        updateSourceCameraDeck(camera: sourceCamera, shown: showsSourceCamera)
+        let bufSource = showsSourceCamera ? sourceCameraDeck.copyLatestPixelBuffer(forHostTime: mediaTime) : nil
 
         // 6. Encode single 16-bit HDR Metal command buffer -> HDMI + Preview
         renderEngine.renderFrame(
@@ -1286,8 +1357,29 @@ public final class PerformanceEngineController: ObservableObject {
             beat: beat,
             deckABuffer: bufA,
             deckBBuffer: bufB,
-            overlayBuffer: bufOv
+            overlayBuffer: bufOv,
+            sourceCameraBuffer: bufSource,
+            cameras: CameraInputs(
+                deckA: deckA.cameraFraming,
+                deckB: deckB.cameraFraming,
+                overlay: overlayDeck.cameraFraming,
+                source: sourceCameraDeck.cameraFraming
+            )
         )
+    }
+
+    /// Starts the source layer's camera when the layer shows it (also by a scene or a glide),
+    /// follows a change of camera or framing, and stops it a moment after the layer lets go.
+    nonisolated private func updateSourceCameraDeck(camera: MediaSlot?, shown: Bool) {
+        if shown, let camera {
+            sourceCameraIdleFrames = 0
+            if sourceCameraDeck.loadedSlot != camera { sourceCameraDeck.load(slot: camera) }
+        } else if sourceCameraDeck.loadedSlot != nil {
+            sourceCameraIdleFrames += 1
+            if camera == nil || sourceCameraIdleFrames > Self.sourceCameraLingerFrames {
+                sourceCameraDeck.stop()
+            }
+        }
     }
 
     nonisolated private func executeClipSwitch(toPadIndex padIndex: Int) {
