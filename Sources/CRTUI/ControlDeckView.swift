@@ -520,11 +520,18 @@ public struct ControlDeckView: View {
                     engine.importVideo(forGroup: .a, padIndex: padIndex)
                 }
             }
-            .contextMenu {
-                Button("load / replace clip…") { engine.importVideo(forGroup: .a, padIndex: padIndex) }
-                cameraMenu(group: .a, padIndex: padIndex)
-                if let slot, slot.isCamera { cameraFramingMenu(slot.framing) { engine.setCameraFraming($0, group: .a, padIndex: padIndex) } }
-                Button("midi learn pad") { engine.armMIDILearn(for: .triggerClipPad(padIndex), mode: .latch, label: "Clip Pad \(keyCap)") }
+            .rightClickMenu {
+                var items: [DeckMenuItem] = [
+                    .action("load / replace clip…") { engine.importVideo(forGroup: .a, padIndex: padIndex) },
+                    cameraMenu(group: .a, padIndex: padIndex),
+                ]
+                if let slot, slot.isCamera {
+                    items += cameraFramingMenu(slot.framing) { engine.setCameraFraming($0, group: .a, padIndex: padIndex) }
+                }
+                items.append(.action("midi learn pad") {
+                    engine.armMIDILearn(for: .triggerClipPad(padIndex), mode: .latch, label: "Clip Pad \(keyCap)")
+                })
+                return items
             }
 
         case .b:
@@ -544,11 +551,18 @@ public struct ControlDeckView: View {
                     engine.importVideo(forGroup: .b, padIndex: padIndex)
                 }
             }
-            .contextMenu {
-                Button("load / replace overlay…") { engine.importVideo(forGroup: .b, padIndex: padIndex) }
-                cameraMenu(group: .b, padIndex: padIndex)
-                if let slot, slot.isCamera { cameraFramingMenu(slot.framing) { engine.setCameraFraming($0, group: .b, padIndex: padIndex) } }
-                Button("midi learn pad") { engine.armMIDILearn(for: .toggleOverlayPad(padIndex), mode: .toggle, label: "Overlay Pad \(keyCap)") }
+            .rightClickMenu {
+                var items: [DeckMenuItem] = [
+                    .action("load / replace overlay…") { engine.importVideo(forGroup: .b, padIndex: padIndex) },
+                    cameraMenu(group: .b, padIndex: padIndex),
+                ]
+                if let slot, slot.isCamera {
+                    items += cameraFramingMenu(slot.framing) { engine.setCameraFraming($0, group: .b, padIndex: padIndex) }
+                }
+                items.append(.action("midi learn pad") {
+                    engine.armMIDILearn(for: .toggleOverlayPad(padIndex), mode: .toggle, label: "Overlay Pad \(keyCap)")
+                })
+                return items
             }
 
         case .c:
@@ -571,23 +585,17 @@ public struct ControlDeckView: View {
                     onRelease: { engine.setPunchInFX(fx, active: false) }
                 )
             )
-            .contextMenu {
-                Menu("assign effect") {
-                    ForEach(PunchInFXKind.allCases, id: \.self) { option in
-                        Button {
+            .rightClickMenu {
+                [
+                    .submenu("assign effect", PunchInFXKind.allCases.map { option in
+                        .action(option.title.lowercased(), checked: option == fx) {
                             engine.assignPunchIn(option, toPad: padIndex)
-                        } label: {
-                            if option == fx {
-                                Label(option.title.lowercased(), systemImage: "checkmark")
-                            } else {
-                                Text(option.title.lowercased())
-                            }
                         }
-                    }
-                }
-                Button("midi learn pad \(keyCap)") {
-                    engine.armMIDILearn(for: .punchInPad(padIndex), mode: .momentary, label: "Punch Pad \(keyCap)")
-                }
+                    }),
+                    .action("midi learn pad \(keyCap)") {
+                        engine.armMIDILearn(for: .punchInPad(padIndex), mode: .momentary, label: "Punch Pad \(keyCap)")
+                    },
+                ]
             }
 
         case .d:
@@ -600,45 +608,28 @@ public struct ControlDeckView: View {
     }
 
     /// "use camera ›" in a clip or overlay pad's menu: one entry per connected camera.
-    @ViewBuilder
-    private func cameraMenu(group: KO2Group, padIndex: Int) -> some View {
-        Menu("use camera") {
-            if engine.cameras.isEmpty {
-                Text("no camera connected")
+    private func cameraMenu(group: KO2Group, padIndex: Int) -> DeckMenuItem {
+        let cameras = engine.cameras
+        if cameras.isEmpty { return .submenu("use camera", [.info("no camera connected")]) }
+        return .submenu("use camera", cameras.map { camera in
+            .action(camera.name.lowercased()) {
+                engine.assignCamera(camera, toGroup: group, padIndex: padIndex)
             }
-            ForEach(engine.cameras) { camera in
-                Button(camera.name.lowercased()) {
-                    engine.assignCamera(camera, toGroup: group, padIndex: padIndex)
-                }
-            }
-        }
+        })
     }
 
     /// "mirror" and "zoom ›" for a pad that holds a camera.
-    @ViewBuilder
-    private func cameraFramingMenu(_ framing: CameraFraming, set: @escaping (CameraFraming) -> Void) -> some View {
-        Button {
-            set(CameraFraming(mirrored: !framing.mirrored, zoom: framing.zoom))
-        } label: {
-            if framing.mirrored {
-                Label("mirror camera", systemImage: "checkmark")
-            } else {
-                Text("mirror camera")
-            }
-        }
-        Menu("camera zoom") {
-            ForEach(CameraFraming.zoomSteps, id: \.self) { zoom in
-                Button {
+    private func cameraFramingMenu(_ framing: CameraFraming, set: @escaping (CameraFraming) -> Void) -> [DeckMenuItem] {
+        [
+            .action("mirror camera", checked: framing.mirrored) {
+                set(CameraFraming(mirrored: !framing.mirrored, zoom: framing.zoom))
+            },
+            .submenu("camera zoom", CameraFraming.zoomSteps.map { zoom in
+                .action(Self.zoomTitle(zoom), checked: zoom == framing.zoom) {
                     set(CameraFraming(mirrored: framing.mirrored, zoom: zoom))
-                } label: {
-                    if zoom == framing.zoom {
-                        Label(Self.zoomTitle(zoom), systemImage: "checkmark")
-                    } else {
-                        Text(Self.zoomTitle(zoom))
-                    }
                 }
-            }
-        }
+            }),
+        ]
     }
 
     /// "1×", "1.25×"
@@ -698,7 +689,7 @@ public struct ControlDeckView: View {
             state: settings.enabled ? .lit : .idle
         )
         .onTapGesture { engine.toggleAutopilot() }
-        .contextMenu { autopilotMenu }
+        .rightClickMenu { autopilotMenu }
     }
 
     @ViewBuilder
@@ -722,27 +713,23 @@ public struct ControlDeckView: View {
         .help(scene == nil
               ? "Click to save the current look here: clip, overlay, generator, FX and audio modulation."
               : "Click to recall. Right-click to update it with the current look, clear it, or set the scene transition.")
-        .contextMenu {
-            Button(scene == nil ? "save current look here" : "update with current look") {
-                engine.captureCurrentScene(toPad: padIndex)
-            }
+        .rightClickMenu {
+            var items: [DeckMenuItem] = [
+                .action(scene == nil ? "save current look here" : "update with current look") {
+                    engine.captureCurrentScene(toPad: padIndex)
+                },
+            ]
             if scene != nil {
-                Button("clear scene") { engine.clearScene(padIndex) }
+                items.append(.action("clear scene") { engine.clearScene(padIndex) })
             }
-            Menu("scene transition") {
-                ForEach(SceneGlide.allCases, id: \.self) { glide in
-                    Button {
-                        engine.setSceneGlide(glide)
-                    } label: {
-                        if glide == engine.preset.sceneGlide {
-                            Label(glide.title, systemImage: "checkmark")
-                        } else {
-                            Text(glide.title)
-                        }
-                    }
-                }
-            }
-            Button("midi learn pad") { engine.armMIDILearn(for: .recallScene(padIndex), mode: .latch, label: "Scene \(keyCap)") }
+            let current = engine.preset.sceneGlide
+            items.append(.submenu("scene transition", SceneGlide.allCases.map { glide in
+                .action(glide.title, checked: glide == current) { engine.setSceneGlide(glide) }
+            }))
+            items.append(.action("midi learn pad") {
+                engine.armMIDILearn(for: .recallScene(padIndex), mode: .latch, label: "Scene \(keyCap)")
+            })
+            return items
         }
     }
 
@@ -758,14 +745,7 @@ public struct ControlDeckView: View {
         .buttonStyle(KeyButtonStyle(isLit: settings.enabled, minWidth: 92))
         .fixedSize()
         .help("Autopilot: plays punch-in FX to the music, changes clips every phrase and recalls scenes on drops. Right-click to choose what it plays, the amount and MIDI Learn. K.O. II: group D \".\"")
-        .contextMenu { autopilotMenu }
-    }
-
-    private func autopilotBinding(_ key: WritableKeyPath<AutopilotSettings, Bool>) -> Binding<Bool> {
-        Binding(
-            get: { engine.preset.autopilot[keyPath: key] },
-            set: { on in engine.commitPresetEdit { $0.autopilot[keyPath: key] = on } }
-        )
+        .rightClickMenu { autopilotMenu }
     }
 
     /// Drops every FX back to a clean picture; flashes when it fires.
@@ -774,10 +754,10 @@ public struct ControlDeckView: View {
             .buttonStyle(KeyButtonStyle(isLit: engine.isCleanFlashing, minWidth: 56))
             .fixedSize()
             .help("Clean: drop all punch-ins, the overlay and the glitch generator, and go back to calm settings. The clip keeps playing; autopilot pauses for four bars. K.O. II: group D \"0\"")
-            .contextMenu {
-                Button("midi learn clean") {
+            .rightClickMenu {
+                [.action("midi learn clean") {
                     engine.armMIDILearn(for: .cleanOutput, mode: .toggle, label: "Clean")
-                }
+                }]
             }
     }
 
@@ -799,15 +779,17 @@ public struct ControlDeckView: View {
         .buttonStyle(KeyButtonStyle(isLit: engine.recording != nil, minWidth: 56))
         .fixedSize()
         .help("Record: the output picture and the set audio to a movie in ~/Movies/CRT. Click again to stop. Right-click to open the folder or MIDI Learn.")
-        .contextMenu {
-            Button("show recordings in finder") {
-                let folder = PerformanceEngineController.recordingsFolder
-                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                NSWorkspace.shared.open(folder)
-            }
-            Button("midi learn record") {
-                engine.armMIDILearn(for: .toggleRecording, mode: .toggle, label: "Record")
-            }
+        .rightClickMenu {
+            [
+                .action("show recordings in finder") {
+                    let folder = PerformanceEngineController.recordingsFolder
+                    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(folder)
+                },
+                .action("midi learn record") {
+                    engine.armMIDILearn(for: .toggleRecording, mode: .toggle, label: "Record")
+                },
+            ]
         }
     }
 
@@ -829,10 +811,10 @@ public struct ControlDeckView: View {
             Button("‹") { engine.switchSet(by: -1) }
                 .buttonStyle(KeyButtonStyle(minWidth: 22, compact: true))
                 .help("Previous set, on the next bar (⌘[)")
-                .contextMenu {
-                    Button("midi learn previous set") {
+                .rightClickMenu {
+                    [.action("midi learn previous set") {
                         engine.armMIDILearn(for: .previousSet, mode: .toggle, label: "Previous Set")
-                    }
+                    }]
                 }
             Menu {
                 ForEach(Array(engine.setList.paths.enumerated()), id: \.element) { index, path in
@@ -872,10 +854,10 @@ public struct ControlDeckView: View {
             Button("›") { engine.switchSet(by: 1) }
                 .buttonStyle(KeyButtonStyle(minWidth: 22, compact: true))
                 .help("Next set, on the next bar (⌘])")
-                .contextMenu {
-                    Button("midi learn next set") {
+                .rightClickMenu {
+                    [.action("midi learn next set") {
                         engine.armMIDILearn(for: .nextSet, mode: .toggle, label: "Next Set")
-                    }
+                    }]
                 }
         }
         .fixedSize()
@@ -887,44 +869,36 @@ public struct ControlDeckView: View {
         return name.count > 18 ? String(name.prefix(17)) + "…" : name
     }
 
-    @ViewBuilder
-    private var autopilotMenu: some View {
-        Toggle("punch-ins", isOn: autopilotBinding(\.punchIns))
-        Toggle("clips (group A)", isOn: autopilotBinding(\.clips))
-        Toggle("scenes on drops (group D)", isOn: autopilotBinding(\.scenes))
-        Menu("clips every") {
-            ForEach(AutopilotSettings.clipPhraseChoices, id: \.self) { bars in
-                Button {
+    /// The autopilot key's and pad's menu: what it plays, how often, how much, and MIDI Learn.
+    private var autopilotMenu: [DeckMenuItem] {
+        let settings = engine.preset.autopilot
+        func toggle(_ title: String, _ key: WritableKeyPath<AutopilotSettings, Bool>) -> DeckMenuItem {
+            .action(title, checked: settings[keyPath: key]) {
+                engine.commitPresetEdit { $0.autopilot[keyPath: key].toggle() }
+            }
+        }
+        return [
+            toggle("punch-ins", \.punchIns),
+            toggle("clips (group A)", \.clips),
+            toggle("scenes on drops (group D)", \.scenes),
+            .submenu("clips every", AutopilotSettings.clipPhraseChoices.map { bars in
+                .action("\(bars) bars", checked: bars == settings.clipEveryBars) {
                     engine.commitPresetEdit { $0.autopilot.clipEveryBars = bars }
-                } label: {
-                    if bars == engine.preset.autopilot.clipEveryBars {
-                        Label("\(bars) bars", systemImage: "checkmark")
-                    } else {
-                        Text("\(bars) bars")
-                    }
                 }
-            }
-        }
-        Divider()
-        Menu("amount") {
-            ForEach(AutopilotAmount.allCases, id: \.self) { amount in
-                Button {
+            }),
+            .divider,
+            .submenu("amount", AutopilotAmount.allCases.map { amount in
+                .action("\(amount.rawValue) · \(amount.summary)", checked: amount == settings.amount) {
                     engine.setAutopilotAmount(amount)
-                } label: {
-                    if amount == engine.preset.autopilot.amount {
-                        Label("\(amount.rawValue) · \(amount.summary)", systemImage: "checkmark")
-                    } else {
-                        Text("\(amount.rawValue) · \(amount.summary)")
-                    }
                 }
-            }
-        }
-        Button("choose effects… (settings)") {
-            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-        }
-        Button("midi learn autopilot") {
-            engine.armMIDILearn(for: .toggleAutopilot, mode: .toggle, label: "Autopilot")
-        }
+            }),
+            .action("choose effects… (settings)") {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            },
+            .action("midi learn autopilot") {
+                engine.armMIDILearn(for: .toggleAutopilot, mode: .toggle, label: "Autopilot")
+            },
+        ]
     }
 
     // MARK: - 03 fx
