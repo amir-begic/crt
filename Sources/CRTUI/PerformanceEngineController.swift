@@ -532,6 +532,10 @@ public final class PerformanceEngineController: ObservableObject {
             return
         }
 
+        afterCurrentEvent { [self] in runImportPanel(forGroup: group, padIndex: padIndex) }
+    }
+
+    private func runImportPanel(forGroup group: KO2Group, padIndex: Int) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
         panel.allowsMultipleSelection = false
@@ -772,7 +776,18 @@ public final class PerformanceEngineController: ObservableObject {
         }
     }
 
+    /// Runs `body` once the click (or menu choice) that asked for it has finished. A modal panel
+    /// run straight from a SwiftUI tap or menu action swallows that click's mouse-up, so SwiftUI
+    /// believes the button is still held and stops opening context menus until relaunch.
+    private func afterCurrentEvent(_ body: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async { body() }
+    }
+
     public func savePresetPanel() {
+        afterCurrentEvent { [self] in runSavePresetPanel() }
+    }
+
+    private func runSavePresetPanel() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(preset.name).\(ShowPreset.fileExtension)"
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -792,17 +807,19 @@ public final class PerformanceEngineController: ObservableObject {
     /// Picks `.crtset` files, adds them to the set list and switches to the first one on the
     /// next bar.
     public func loadPresetPanel() {
-        let paths = chooseSetFiles()
-        guard let first = paths.first else { return }
-        addSets(paths: paths)
-        switchToSet(first)
+        afterCurrentEvent { [self] in
+            let paths = chooseSetFiles()
+            guard let first = paths.first else { return }
+            addSets(paths: paths)
+            switchToSet(first)
+        }
     }
 
     // MARK: - Sets
 
     /// Adds `.crtset` files to the end of the set list (without switching).
     public func addSetsPanel() {
-        addSets(paths: chooseSetFiles())
+        afterCurrentEvent { [self] in addSets(paths: chooseSetFiles()) }
     }
 
     private func chooseSetFiles() -> [String] {
