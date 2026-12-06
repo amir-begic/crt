@@ -140,6 +140,7 @@ public struct ControlDeckView: View {
 
             autopilotKey
             cleanKey
+            recordKey
 
             KeyMenu(
                 legend: "clock",
@@ -704,6 +705,43 @@ public struct ControlDeckView: View {
                     engine.armMIDILearn(for: .cleanOutput, mode: .toggle, label: "Clean")
                 }
             }
+    }
+
+    /// Records the output picture and the set audio to ~/Movies/CRT; lit with the elapsed time
+    /// while recording.
+    private var recordKey: some View {
+        Button {
+            engine.toggleRecording()
+        } label: {
+            if let startedAt = engine.recording?.startedAt {
+                TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                    Text("rec " + Self.elapsed(since: startedAt, now: context.date))
+                        .monospacedDigit()
+                }
+            } else {
+                Text("rec")
+            }
+        }
+        .buttonStyle(KeyButtonStyle(isLit: engine.recording != nil, minWidth: 56))
+        .fixedSize()
+        .help("Record: the output picture and the set audio to a movie in ~/Movies/CRT. Click again to stop. Right-click to open the folder or MIDI Learn.")
+        .contextMenu {
+            Button("show recordings in finder") {
+                let folder = PerformanceEngineController.recordingsFolder
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                NSWorkspace.shared.open(folder)
+            }
+            Button("midi learn record") {
+                engine.armMIDILearn(for: .toggleRecording, mode: .toggle, label: "Record")
+            }
+        }
+    }
+
+    /// "4:07" or "1:02:33".
+    static func elapsed(since start: Date, now: Date) -> String {
+        let total = max(0, Int(now.timeIntervalSince(start)))
+        let (h, m, sec) = (total / 3600, total / 60 % 60, total % 60)
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
     }
 
     /// Set switcher: ‹ › step through the set list, the menu picks a set. A chosen set is armed

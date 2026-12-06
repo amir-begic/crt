@@ -256,6 +256,19 @@ public final class MetalRenderEngine: @unchecked Sendable {
     // thread, which is the only place that calls nextDrawable/present, so unchecked is safe.
     private let layerLock = OSAllocatedUnfairLock<(hdmi: CAMetalLayer?, preview: CAMetalLayer?)>(uncheckedState: (nil, nil))
     public let telemetryBuffer = TripleBuffer<RenderTelemetry>(initialValue: RenderTelemetry())
+    /// While recording, each frame is also drawn into one of the recorder's buffers.
+    private let recorderLock = OSAllocatedUnfairLock<SetRecorder?>(uncheckedState: nil)
+
+    /// Starts (or with nil, stops) drawing frames into `recorder`.
+    public func setRecorder(_ recorder: SetRecorder?) {
+        recorderLock.withLockUnchecked { $0 = recorder }
+    }
+
+    /// The size frames are rendered at, e.g. to record at the output resolution.
+    public var renderSize: (width: Int, height: Int) {
+        let telemetry = telemetryBuffer.read()
+        return (telemetry.renderWidth, telemetry.renderHeight)
+    }
 
     private var fpsWindowStart: CFTimeInterval = 0
     private var fpsWindowFrames = 0
@@ -618,8 +631,26 @@ public final class MetalRenderEngine: @unchecked Sendable {
             cmdBuffer.present(drawable)
         }
 
+        // Pass 5: Recording. Scaled into the recorder's frame; skipped when it has no free buffer.
+        var recordTexture: CVMetalTexture?
+        if let recorder = recorderLock.withLockUnchecked({ $0 }),
+           let frame = recorder.nextFrameBuffer(),
+           let cvTex = makeZeroCopyTexture(from: frame, format: .bgra8Unorm),
+           let target = CVMetalTextureGetTexture(cvTex),
+           let enc = makeFullscreenEncoder(cmdBuffer: cmdBuffer, target: target) {
+            enc.setRenderPipelineState(blitPipeline)
+            enc.setFragmentTexture(masterOutputTexture, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+            recordTexture = cvTex
+            let renderedAt = CACurrentMediaTime()
+            cmdBuffer.addCompletedHandler { _ in
+                recorder.frameRendered(frame, at: renderedAt)
+            }
+        }
+
         // Keep CVMetalTexture wrappers alive until GPU completes command buffer
-        let retainedCV = [cvTexA, cvTexB, cvTexOv]
+        let retainedCV = [cvTexA, cvTexB, cvTexOv, recordTexture]
         let fpsSnapshot = smoothedFPS
         let w = renderWidth
         let h = renderHeight
@@ -879,7 +910,9 @@ public final class MetalRenderEngine: @unchecked Sendable {
         return (w, h, bytes)
     }
 
-    private func makeZeroCopyTexture(from pixelBuffer: CVPixelBuffer) -> CVMetalTexture? {
+    /// Decks are read as sRGB (decoded to linear on sampling); the recording target is written
+    /// as plain `bgra8Unorm`, because the master output is already sRGB-encoded.
+    private func makeZeroCopyTexture(from pixelBuffer: CVPixelBuffer, format: MTLPixelFormat = .bgra8Unorm_srgb) -> CVMetalTexture? {
         guard let cache = textureCache else { return nil }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
@@ -889,7 +922,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
             cache,
             pixelBuffer,
             nil,
-            .bgra8Unorm_srgb,
+            format,
             width,
             height,
             0,

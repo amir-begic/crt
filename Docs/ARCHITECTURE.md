@@ -37,6 +37,7 @@
      3. Frame history (48 downscaled frames for Slit-scan) and, only while Tile or Slit-scan is held, a scene punch-in pass before the master FX.
      4. Master FX (CRT phosphor and scanlines, VHS glitch, liquid warp, strobe, Code, Glyph, Type flash, Hue flip), a highlight rolloff, and the sRGB encode into an 8-bit `bgra8Unorm` target.
      5. Blit to the fullscreen output's `CAMetalLayer` and the Control Deck preview.
+     6. While recording (the `rec` key, MIDI-learnable), one more pass scales the master output into a `CVPixelBuffer` from `SetRecorder`'s pool. When the encoder has no free buffer the frame is skipped, so the output never waits. The captured audio reaches the recorder through `AudioRecordingSink`. `SetRecorder` writes HEVC + AAC `.mov` files to `~/Movies/CRT` on its own queue. Picture and sound share host time, and the audio clock's drift is corrected in the samples (at most 1 % per buffer, silence for stalls), because AAC ignores gaps in timestamps.
 
 6. **UI (`CRTUI`, `CRTApp`)**
    - `PerformanceEngineController` (main actor) owns the subsystems and the show preset, and hands the preset to the render thread under a lock. The SwiftUI Control Deck reads meters at 30 Hz from a separate `LiveMonitorModel`, so meter updates don't redraw the whole window.

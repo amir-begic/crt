@@ -74,6 +74,10 @@ public final class PerformanceEngineController: ObservableObject {
     @Published public var importStatusMessage: String? = nil
     /// Cameras that can go on a clip or overlay pad; kept up to date as they come and go.
     @Published public private(set) var cameras: [CameraDevice] = []
+    /// The recording in progress, if any (its file and when it started).
+    @Published public private(set) var recording: (url: URL, startedAt: Date)? = nil
+    private var recorder: SetRecorder?
+    private let recordCCWasHigh = OSAllocatedUnfairLock(initialState: false)
     private var cameraObservers: [NSObjectProtocol] = []
 
     // Sets: `.crtset` files switched between live (see `switchToSet`).
@@ -463,6 +467,13 @@ public final class PerformanceEngineController: ObservableObject {
     /// Called when the app quits, so the pop-out reopens next launch if it was open.
     public func prepareForTermination() {
         isTerminating = true
+        // Close a running recording so the file stays playable.
+        if let recorder {
+            renderEngine.setRecorder(nil)
+            audioEngine.setRecordingSink(nil)
+            recorder.finishAndWait()
+            self.recorder = nil
+        }
     }
 
     public func closeHDMIOutput() {
@@ -574,6 +585,92 @@ public final class PerformanceEngineController: ObservableObject {
                 importStatusMessage = "Import error: \(error.localizedDescription)"
             }
         }
+    }
+
+    // MARK: - Recording
+
+    /// Recordings go to ~/Movies/CRT.
+    public static var recordingsFolder: URL {
+        FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("CRT", isDirectory: true)
+    }
+
+    /// Below this much free disk space a recording doesn't start (about 20 min of 1080p).
+    static let minimumFreeBytesToRecord: Int64 = 3_000_000_000
+
+    public func toggleRecording() {
+        if recorder != nil { stopRecording() } else { startRecording() }
+    }
+
+    /// Records the output picture (at the render resolution) and the set audio.
+    public func startRecording() {
+        guard recorder == nil else { return }
+        let folder = Self.recordingsFolder
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage, free < Self.minimumFreeBytesToRecord {
+            importStatusMessage = "Not recording: only \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file)) free on disk"
+            return
+        }
+        let stamp = Self.recordingDateFormatter.string(from: Date())
+        let name = currentSetPath.map(SetList.displayName(of:)) ?? preset.name
+        let url = folder.appendingPathComponent("\(Self.safeFileName(name)) \(stamp).mov")
+
+        let size = renderEngine.renderSize
+        let recorder = SetRecorder(url: url, width: max(size.width, 2), height: max(size.height, 2))
+        self.recorder = recorder
+        recording = (url, Date())
+        audioEngine.setRecordingSink(recorder)
+        recorder.start { [weak self] error in
+            Task { @MainActor in
+                guard let self, self.recorder === recorder else { return }
+                if let error {
+                    self.audioEngine.setRecordingSink(nil)
+                    self.recorder = nil
+                    self.recording = nil
+                    self.importStatusMessage = error.localizedDescription
+                } else {
+                    self.renderEngine.setRecorder(recorder)
+                    self.importStatusMessage = "Recording: \(url.lastPathComponent)"
+                }
+            }
+        }
+    }
+
+    public func stopRecording() {
+        guard let recorder else { return }
+        renderEngine.setRecorder(nil)
+        audioEngine.setRecordingSink(nil)
+        self.recorder = nil
+        recording = nil
+        recorder.finish { [weak self] result in
+            Task { @MainActor in
+                switch result {
+                case .success(let summary):
+                    let size = (try? summary.url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map {
+                        ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)
+                    } ?? "?"
+                    var message = "Saved recording: \(summary.url.lastPathComponent) (\(size))"
+                    if !summary.hasAudio { message += ", no audio" }
+                    if summary.droppedFrames > 0 { message += ", \(summary.droppedFrames) frames dropped" }
+                    self?.importStatusMessage = message
+                case .failure(let error):
+                    self?.importStatusMessage = "Recording failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private static let recordingDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return f
+    }()
+
+    static func safeFileName(_ name: String) -> String {
+        let cleaned = name.components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: "-")
+            .trimmingCharacters(in: .whitespaces)
+        return cleaned.isEmpty ? "CRT" : cleaned
     }
 
     // MARK: - Camera Input
@@ -1314,6 +1411,16 @@ public final class PerformanceEngineController: ObservableObject {
                 }
                 let offset = map.action == .nextSet ? 1 : -1
                 Task { @MainActor [weak self] in self?.switchSet(by: offset) }
+            case .toggleRecording:
+                if event.kind == .controlChange {
+                    let high = event.value >= 0.5
+                    let crossedUp = recordCCWasHigh.withLock { wasHigh in
+                        defer { wasHigh = high }
+                        return high && !wasHigh
+                    }
+                    guard crossedUp else { break }
+                }
+                Task { @MainActor [weak self] in self?.toggleRecording() }
             // A pad toggles autopilot; a knob or fader sets it (on from the middle up).
             case .toggleAutopilot:
                 let kind = event.kind
