@@ -88,7 +88,6 @@ public final class PerformanceEngineController: ObservableObject {
     @Published public private(set) var recordingDisk: RecordingDiskStatus? = nil
     private var recordingDiskTimer: Timer?
     private var recorder: SetRecorder?
-    private let recordCCWasHigh = OSAllocatedUnfairLock(initialState: false)
     private var cameraObservers: [NSObjectProtocol] = []
 
     // Sets: `.crtset` files switched between live (see `switchToSet`).
@@ -131,6 +130,28 @@ public final class PerformanceEngineController: ObservableObject {
         var sceneGlide: SceneGlideState?
         /// Beat (the next bar line) at which an armed set goes live, with its switch token.
         var setSwitchDue: (beat: Double, token: Int)?
+        /// Macro and dimmer values a MIDI knob set since the UI last picked them up. They are
+        /// written here together with the bridge's preset, re-applied when the UI pushes its
+        /// preset (so that push can't turn the knob back), and moved into the published preset
+        /// by `refreshUISnapshot`, which is what makes them stick and get saved.
+        var midiKnobs: [MIDIControlAction: Float] = [:]
+    }
+
+    /// What a MIDI macro or dimmer knob does to the look. Used for the render thread's copy
+    /// and the published preset alike.
+    nonisolated static func applyMIDIKnob(_ action: MIDIControlAction, value: Float, to params: inout MasterShaderParams) {
+        switch action {
+        case .macroX:
+            params.macroX = value
+            params.crtIntensity = value
+        case .macroY:
+            params.macroY = value
+            params.liquidWarp = value * 0.75
+        case .masterDimmer:
+            params.masterDimmer = value
+        default:
+            break
+        }
     }
 
     private final class RenderScratchBox: @unchecked Sendable {
@@ -138,10 +159,9 @@ public final class PerformanceEngineController: ObservableObject {
     }
 
     private let bridgeLock = OSAllocatedUnfairLock(initialState: RenderBridgeState())
-    /// Whether a CC bound to clean was last above the middle (fires on the upward crossing).
-    private let cleanCCWasHigh = OSAllocatedUnfairLock(initialState: false)
-    /// The same for CCs bound to next / previous set.
-    private let setCCWasHigh = OSAllocatedUnfairLock(initialState: [MIDIControlAction: Bool]())
+    /// Whether the CC bound to each one-shot action was last above the middle. A knob, fader
+    /// or CC button fires such an action once, each time it crosses the middle upwards.
+    private let ccWasHigh = OSAllocatedUnfairLock(initialState: [MIDIControlAction: Bool]())
 
     /// Render-rate cap. On displays faster than this (e.g. 120 Hz ProMotion) the engine renders
     /// every Nth vsync instead of every one, keeping even frame pacing while halving GPU/CPU load.
@@ -187,6 +207,8 @@ public final class PerformanceEngineController: ObservableObject {
             switchToSet(last, immediately: true)
         }
         syncPresetToBridge()
+        // The saved output resolution, for the preview and recordings before an output is opened.
+        applyOutputResolution()
         audioEngine.start(source: audioSourceKind)
         clockManager.start(kind: clockSourceKind)
         midiEngine.start()
@@ -259,6 +281,9 @@ public final class PerformanceEngineController: ObservableObject {
         let outgoing = bridgeLock.withLock { state -> ShowPreset in
             let previous = state.preset
             state.preset = incoming
+            for (action, value) in state.midiKnobs {
+                Self.applyMIDIKnob(action, value: value, to: &state.preset.shaderParams)
+            }
             return previous
         }
         _ = outgoing
@@ -493,9 +518,12 @@ public final class PerformanceEngineController: ObservableObject {
 
     public func closeHDMIOutput() {
         renderEngine.attachHDMIOutputLayer(nil)
+        let hadOutput = hdmiWindow != nil
         hdmiWindow?.orderOut(nil)
         hdmiWindow = nil
         hdmiMetalView = nil
+        // Back to the chosen resolution itself, no longer fitted to the display that's gone.
+        if hadOutput { applyOutputResolution() }
     }
 
     private func setupScreenHotPlugObserver() {
@@ -577,6 +605,8 @@ public final class PerformanceEngineController: ObservableObject {
 
         let preserveAlpha = (group == .b)
         importStatusMessage = "Converting \(url.lastPathComponent) to ProRes…"
+        // The conversion takes a while; the set on screen may have changed by the time it's done.
+        let setAtStart = currentSetPath
 
         Task {
             do {
@@ -586,20 +616,39 @@ public final class PerformanceEngineController: ObservableObject {
                     preserveAlpha: preserveAlpha,
                     nativeBPM: clockManager.beatBuffer.read().bpm
                 )
-                if group == .a {
-                    preset.clipSlots.removeAll { $0.padIndex == padIndex }
-                    preset.clipSlots.append(slot)
-                } else if group == .b {
-                    preset.overlaySlots.removeAll { $0.padIndex == padIndex }
-                    preset.overlaySlots.append(slot)
-                }
-                frameZeroCache.prewarm(slots: [slot])
-                syncPresetToBridge()
-                importStatusMessage = "Ready: \(slot.displayName) (ProRes Cached)"
+                importStatusMessage = finishImport(slot, group: group, intoSet: setAtStart)
             } catch {
                 importStatusMessage = "Import error: \(error.localizedDescription)"
             }
         }
+    }
+
+    /// Puts an imported clip on its pad in the set the import was started in, which may no
+    /// longer be the one on screen. Returns the status line.
+    func finishImport(_ slot: MediaSlot, group: KO2Group, intoSet setAtStart: String?) -> String {
+        func place(in preset: inout ShowPreset) {
+            if group == .a {
+                preset.clipSlots.removeAll { $0.padIndex == slot.padIndex }
+                preset.clipSlots.append(slot)
+            } else if group == .b {
+                preset.overlaySlots.removeAll { $0.padIndex == slot.padIndex }
+                preset.overlaySlots.append(slot)
+            }
+        }
+        if setAtStart == currentSetPath {
+            place(in: &preset)
+            frameZeroCache.prewarm(slots: [slot])
+            syncPresetToBridge()
+            return "Ready: \(slot.displayName) (ProRes Cached)"
+        }
+        // The show moved on. The set the clip was meant for is kept in `setEdits` since the
+        // switch away from it; the clip goes there and is on its pad when the show comes back.
+        if let path = setAtStart, var edited = setEdits[path] {
+            place(in: &edited)
+            setEdits[path] = edited
+            return "Ready: \(slot.displayName), added to \(SetList.displayName(of: path))"
+        }
+        return "\(slot.displayName) was converted, but its set is no longer open. Import it again."
     }
 
     // MARK: - Recording
@@ -835,7 +884,9 @@ public final class PerformanceEngineController: ObservableObject {
         }
     }
 
-    public func toggleOverlayPad(_ padIndex: Int) {
+    /// `opacity`: what the overlay comes on at. Without it (a pad press) the overlay keeps the
+    /// current opacity but comes on at 0.85 at least, so a press always shows something.
+    public func toggleOverlayPad(_ padIndex: Int, opacity: Float? = nil) {
         if activeOverlayPad == padIndex {
             activeOverlayPad = nil
             overlayDeck.stop()
@@ -847,7 +898,7 @@ public final class PerformanceEngineController: ObservableObject {
         } else if let slot = preset.overlaySlots.first(where: { $0.padIndex == padIndex }) {
             activeOverlayPad = padIndex
             overlayDeck.load(slot: slot, frameZeroFallback: frameZeroCache.frameZero(for: slot.id))
-            let op = max(preset.shaderParams.overlayOpacity, 0.85)
+            let op = opacity ?? max(preset.shaderParams.overlayOpacity, 0.85)
             preset.shaderParams.overlayOpacity = op
             bridgeLock.withLock {
                 $0.activeOverlayPad = padIndex
@@ -902,7 +953,10 @@ public final class PerformanceEngineController: ObservableObject {
         // Set the scene's overlay state rather than toggling it: recalling a scene whose overlay
         // is already showing keeps it, and a scene without one turns the current one off.
         if let ov = scene.overlayPadIndex {
-            if activeOverlayPad != ov { toggleOverlayPad(ov) }
+            // At the opacity the scene was saved with (a scene saved with the overlay faded
+            // out still gets the pad's usual 0.85).
+            let saved = preset.shaderParams.overlayOpacity
+            if activeOverlayPad != ov { toggleOverlayPad(ov, opacity: saved > 0.001 ? saved : nil) }
         } else if let current = activeOverlayPad {
             toggleOverlayPad(current)
         }
@@ -1382,25 +1436,26 @@ public final class PerformanceEngineController: ObservableObject {
         }
     }
 
-    nonisolated private func executeClipSwitch(toPadIndex padIndex: Int) {
-        let slotAndTargetDeck: (MediaSlot?, Bool) = bridgeLock.withLock { state in
-            let slot = state.preset.clipSlots.first(where: { $0.padIndex == padIndex })
+    nonisolated func executeClipSwitch(toPadIndex padIndex: Int) {
+        // A pad with nothing to play (empty, or its file is gone) leaves the picture alone:
+        // crossfading to a deck that wasn't loaded would bring back whatever it played last.
+        let found = bridgeLock.withLock { state in
+            state.preset.clipSlots.first(where: { $0.padIndex == padIndex })
+        }
+        guard let slot = found, slot.isCamera
+                || FileManager.default.fileExists(atPath: slot.cachedProResPath ?? slot.sourcePath) else { return }
+
+        let targetIsB = bridgeLock.withLock { state -> Bool in
             state.activeDeckIsB.toggle()
             state.crossfadeTarget = state.activeDeckIsB ? 1.0 : 0.0
             state.activeClipPad = padIndex
-            return (slot, state.activeDeckIsB)
+            return state.activeDeckIsB
         }
-
-        guard let slot = slotAndTargetDeck.0 else { return }
         let f0 = frameZeroCache.frameZero(for: slot.id)
-        if slotAndTargetDeck.1 {
-            deckB.load(slot: slot, frameZeroFallback: f0)
-        } else {
-            deckA.load(slot: slot, frameZeroFallback: f0)
-        }
+        (targetIsB ? deckB : deckA).load(slot: slot, frameZeroFallback: f0)
     }
 
-    nonisolated private func processMIDIEventOnRenderThread(_ event: RawMIDIEvent) {
+    nonisolated func processMIDIEventOnRenderThread(_ event: RawMIDIEvent) {
         let mappings = bridgeLock.withLock { $0.preset.midiMappings }
 
         // Match Note Off against Momentary Punch-In FX mappings cleanly
@@ -1455,6 +1510,38 @@ public final class PerformanceEngineController: ObservableObject {
             if let ch = map.channel, ch != event.channel { continue }
             guard map.kind == event.kind && map.number == event.number else { continue }
 
+            // A CC arrives with every value on the way (a knob sweep sends dozens), not once
+            // per press like a note. Only the continuous controls take each value.
+            if event.kind == .controlChange {
+                switch map.action {
+                case .crossfader, .macroX, .macroY, .masterDimmer, .toggleAutopilot:
+                    break
+                // Held while the control is up; back at zero is the release (a CC has no note-off).
+                case .punchInFX(let fx):
+                    if event.value <= 0 {
+                        _ = bridgeLock.withLock { $0.activePunchIns.removeValue(forKey: fx) }
+                        continue
+                    }
+                case .punchInPad(let pad):
+                    if event.value <= 0 {
+                        bridgeLock.withLock { state in
+                            if let fx = state.heldPadFX.removeValue(forKey: pad) {
+                                state.activePunchIns.removeValue(forKey: fx)
+                            }
+                        }
+                        continue
+                    }
+                // Everything else fires once, each time the control crosses the middle upwards.
+                default:
+                    let high = event.value >= 0.5
+                    let crossedUp = ccWasHigh.withLock { wasHigh in
+                        defer { wasHigh[map.action] = high }
+                        return high && !(wasHigh[map.action] ?? false)
+                    }
+                    guard crossedUp else { continue }
+                }
+            }
+
             switch map.action {
             case .triggerClipPad(let pad):
                 let grid = bridgeLock.withLock { state in
@@ -1489,20 +1576,14 @@ public final class PerformanceEngineController: ObservableObject {
                     $0.crossfadeTarget = event.value
                     $0.crossfadeCurrent = event.value
                 }
-            case .macroX:
+            case .macroX, .macroY, .masterDimmer:
+                // On screen at once; `refreshUISnapshot` moves it into the published preset.
                 bridgeLock.withLock {
-                    $0.preset.shaderParams.macroX = event.value
-                    $0.preset.shaderParams.crtIntensity = event.value
+                    Self.applyMIDIKnob(map.action, value: event.value, to: &$0.preset.shaderParams)
+                    $0.midiKnobs[map.action] = event.value
                 }
-            case .macroY:
-                bridgeLock.withLock {
-                    $0.preset.shaderParams.macroY = event.value
-                    $0.preset.shaderParams.liquidWarp = event.value * 0.75
-                }
-            case .masterDimmer:
-                bridgeLock.withLock { $0.preset.shaderParams.masterDimmer = event.value }
             case .tapTempo:
-                clockManager.tapTempo()
+                clockManager.tapTempo(at: event.timestamp)
             case .nudgePhaseForward:
                 clockManager.nudgePhase(beats: 0.04)
             case .nudgePhaseBackward:
@@ -1515,36 +1596,11 @@ public final class PerformanceEngineController: ObservableObject {
                     self?.commitPresetEdit { $0.shaderParams.autoEnergyReactivity.toggle() }
                 }
             case .cleanOutput:
-                // A knob or fader fires once each time it crosses the middle upwards.
-                if event.kind == .controlChange {
-                    let high = event.value >= 0.5
-                    let crossedUp = cleanCCWasHigh.withLock { wasHigh in
-                        defer { wasHigh = high }
-                        return high && !wasHigh
-                    }
-                    guard crossedUp else { break }
-                }
                 Task { @MainActor [weak self] in self?.cleanOutput() }
             case .nextSet, .previousSet:
-                if event.kind == .controlChange {
-                    let high = event.value >= 0.5
-                    let crossedUp = setCCWasHigh.withLock { wasHigh in
-                        defer { wasHigh[map.action] = high }
-                        return high && !(wasHigh[map.action] ?? false)
-                    }
-                    guard crossedUp else { break }
-                }
                 let offset = map.action == .nextSet ? 1 : -1
                 Task { @MainActor [weak self] in self?.switchSet(by: offset) }
             case .toggleRecording:
-                if event.kind == .controlChange {
-                    let high = event.value >= 0.5
-                    let crossedUp = recordCCWasHigh.withLock { wasHigh in
-                        defer { wasHigh = high }
-                        return high && !wasHigh
-                    }
-                    guard crossedUp else { break }
-                }
                 Task { @MainActor [weak self] in self?.toggleRecording() }
             // A pad toggles autopilot; a knob or fader sets it (on from the middle up).
             case .toggleAutopilot:
@@ -1563,7 +1619,7 @@ public final class PerformanceEngineController: ObservableObject {
         }
     }
 
-    private func refreshUISnapshot() {
+    func refreshUISnapshot() {
         monitor.update(
             audio: audioEngine.analysisBuffer.read(),
             beat: clockManager.beatBuffer.read(),
@@ -1575,6 +1631,17 @@ public final class PerformanceEngineController: ObservableObject {
         // unchanged, which would re-render the entire Control Deck at 30 Hz. Only write on change.
         let queued = clockManager.queuedClipPadIndex
         if queuedClipPad != queued { queuedClipPad = queued }
+
+        // Knobs turned on the controller since the last refresh become part of the preset.
+        let knobs = bridgeLock.withLock { state -> [MIDIControlAction: Float] in
+            defer { state.midiKnobs.removeAll(keepingCapacity: true) }
+            return state.midiKnobs
+        }
+        if !knobs.isEmpty {
+            var params = preset.shaderParams
+            for (action, value) in knobs { Self.applyMIDIKnob(action, value: value, to: &params) }
+            if params != preset.shaderParams { preset.shaderParams = params }
+        }
 
         let live = bridgeLock.withLock { state -> (Int?, Int?, [PunchInFXKind: Float]) in
             var punchIns = state.activePunchIns

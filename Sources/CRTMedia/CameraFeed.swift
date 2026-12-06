@@ -160,13 +160,28 @@ public final class CameraFeed: @unchecked Sendable {
         let rates = format.videoSupportedFrameRateRanges
         if let range = rates.filter({ $0.maxFrameRate <= Self.maxFrameRate + 0.5 }).max(by: { $0.maxFrameRate < $1.maxFrameRate })
             ?? rates.min(by: { $0.maxFrameRate < $1.maxFrameRate }) {
-            let rate = min(range.maxFrameRate, Self.maxFrameRate)
-            if rate >= range.minFrameRate {
-                let duration = CMTime(value: 1000, timescale: CMTimeScale((rate * 1000).rounded()))
+            if let duration = Self.frameDuration(
+                minFrameRate: range.minFrameRate,
+                maxFrameRate: range.maxFrameRate,
+                minFrameDuration: range.minFrameDuration
+            ) {
                 device.activeVideoMinFrameDuration = duration
                 device.activeVideoMaxFrameDuration = duration
             }
         }
+    }
+
+    /// The frame duration to ask a frame-rate range for, or nil to leave the device's own.
+    /// A range at or below the output's rate gets its own shortest duration, exactly as the
+    /// device reports it: cameras run at 29.97 or 30.00003 fps, and a duration rebuilt from
+    /// the rounded rate can fall outside the range, which AVFoundation answers with an
+    /// Objective-C exception. Only a range that really spans 60 fps is asked for 1/60 s.
+    static func frameDuration(minFrameRate: Double, maxFrameRate: Double, minFrameDuration: CMTime) -> CMTime? {
+        if maxFrameRate <= Self.maxFrameRate + 0.5 {
+            return minFrameDuration.isValid && minFrameDuration.seconds > 0 ? minFrameDuration : nil
+        }
+        guard minFrameRate <= Self.maxFrameRate else { return nil }
+        return CMTime(value: 1, timescale: CMTimeScale(Self.maxFrameRate))
     }
 
     // MARK: Devices

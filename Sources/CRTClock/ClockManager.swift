@@ -347,6 +347,8 @@ public final class ClockManager: @unchecked Sendable {
     }
 
     private let triggerLock = OSAllocatedUnfairLock<PendingTrigger?>(initialState: nil)
+    /// Keeps `beatPosition` from running backwards when the source changes; see `BeatContinuity`.
+    private let continuity = OSAllocatedUnfairLock(initialState: BeatContinuity())
 
     /// `onsetHistory` and `beatFeatures` feed the audio-detected clock (tempo and beat 1 of the
     /// bar); pass the capture engine's.
@@ -377,13 +379,16 @@ public final class ClockManager: @unchecked Sendable {
 
     @discardableResult
     public func tick(hostTime: Double = ProcessInfo.processInfo.systemUptime) -> BeatSnapshot {
-        let snap = sources[activeKind]?.snapshot(at: hostTime) ?? .initial
+        let raw = sources[activeKind]?.snapshot(at: hostTime) ?? .initial
+        let snap = continuity.withLock { $0.continuing(raw) }
         beatBuffer.publish(snap)
         return snap
     }
 
-    public func tapTempo() {
-        sources[activeKind]?.tapTempo(at: ProcessInfo.processInfo.systemUptime)
+    /// `hostTime` is when the tap happened (`systemUptime` seconds), e.g. a MIDI event's
+    /// timestamp, so a tap handled a frame later still counts from the moment it was played.
+    public func tapTempo(at hostTime: Double = ProcessInfo.processInfo.systemUptime) {
+        sources[activeKind]?.tapTempo(at: hostTime)
     }
 
     public func nudgePhase(beats: Double) {

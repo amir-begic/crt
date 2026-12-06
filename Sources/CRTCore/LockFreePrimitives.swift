@@ -1,49 +1,36 @@
 import Foundation
 import os
 
-/// Wait-free-friendly triple buffer for passing immutable snapshots between
-/// real-time producer threads (CoreAudio / CoreMIDI / Clock) and the Metal render thread.
+/// Hands the newest snapshot from a real-time producer thread (CoreAudio / CoreMIDI / Clock)
+/// to its readers: the Metal render thread and the 30 Hz UI refresh on the main thread.
 ///
-/// The producer writes to its private back slot and swaps indices under a ~15ns unfair lock.
-/// The consumer grabs the latest published slot via `read()` without heap allocations.
+/// The value is swapped and copied under a ~15 ns unfair lock, which is never held across
+/// anything else. (It used to be three slots with only the indices locked. That is only safe
+/// with a single reader: with two, one reader's slot could be handed back to the producer and
+/// overwritten while the other was still copying it.) The name is kept for its call sites.
 public final class TripleBuffer<Value: Sendable>: @unchecked Sendable {
-    private struct Indices {
-        var front: Int = 0
-        var middle: Int = 1
-        var back: Int = 2
-        var hasNewData: Bool = false
-    }
-
-    private var slots: [Value]
-    private let lock = OSAllocatedUnfairLock(initialState: Indices())
+    private let lock: OSAllocatedUnfairLock<Value>
 
     public init(initialValue: Value) {
-        self.slots = [initialValue, initialValue, initialValue]
+        self.lock = OSAllocatedUnfairLock(initialState: initialValue)
     }
 
     /// Publishes a new value from the producer thread.
     @inline(__always)
     public func publish(_ value: Value) {
-        let backIdx = lock.withLock { $0.back }
-        slots[backIdx] = value
-        lock.withLock { state in
-            swap(&state.back, &state.middle)
-            state.hasNewData = true
+        // The previous value comes back out, so it's released after the lock is dropped.
+        let previous = lock.withLock { current -> Value in
+            let previous = current
+            current = value
+            return previous
         }
+        _ = previous
     }
 
-    /// Reads the newest available value on the consumer thread.
-    /// Returns the most recently published snapshot (or the previous front snapshot if unchanged).
+    /// The most recently published value. Safe from any number of threads.
     @inline(__always)
     public func read() -> Value {
-        let frontIdx: Int = lock.withLock { state in
-            if state.hasNewData {
-                swap(&state.front, &state.middle)
-                state.hasNewData = false
-            }
-            return state.front
-        }
-        return slots[frontIdx]
+        lock.withLock { $0 }
     }
 }
 

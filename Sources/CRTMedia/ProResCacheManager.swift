@@ -185,6 +185,17 @@ public final class ProResCacheManager: @unchecked Sendable {
                     } else {
                         hasCompleted = true
                         writerInput.markAsFinished()
+                        // No more samples is the end of the clip only if the reader got there;
+                        // a read error part-way (a damaged file, a drive pulled) ends the same
+                        // way and would otherwise leave a cut-short clip that looks imported.
+                        if reader.status == .failed || reader.status == .cancelled {
+                            writer.cancelWriting()
+                            try? FileManager.default.removeItem(at: destinationURL)
+                            continuation.resume(throwing: reader.error ?? NSError(domain: "CRTMedia", code: 108, userInfo: [
+                                NSLocalizedDescriptionKey: "The clip could not be read to the end"
+                            ]))
+                            return
+                        }
                         writer.finishWriting {
                             if writer.status == .completed {
                                 continuation.resume(returning: ())

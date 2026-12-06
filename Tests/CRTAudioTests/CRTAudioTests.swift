@@ -30,6 +30,33 @@ import Testing
         #expect(hatSnap.high > hatSnap.kick)
     }
 
+    /// Line-in delivers about 100 ms per block and one snapshot is published per block. A kick
+    /// early in the block must still be in that snapshot, though its envelope has decayed by
+    /// the block's last hop.
+    @Test func aKickEarlyInALargeBlockIsStillInItsSnapshot() {
+        let quiet = Array(repeating: Float(0.0005), count: 48_000)
+        var block = sineWave(frequency: 70.0, frames: 768, amplitude: 0.9)
+        block += Array(repeating: Float(0.0005), count: 4_800 - block.count)
+
+        // Hop by hop: what the envelope peaks at, and what's left of it at the end.
+        let fine = AudioAnalyzerDSP()
+        fine.process(samples: quiet)
+        var peak: Float = 0
+        for start in stride(from: 0, to: block.count, by: 256) {
+            fine.process(samples: Array(block[start..<min(start + 256, block.count)]))
+            peak = max(peak, fine.latestSnapshot.kickOnset)
+        }
+        let atEnd = fine.latestSnapshot.kickOnset
+        #expect(peak > 0.1, "the test signal is a kick")
+        #expect(atEnd < peak * 0.8, "and its envelope has decayed by the end of the block")
+
+        // The same audio as one block, as line-in delivers it.
+        let coarse = AudioAnalyzerDSP()
+        coarse.process(samples: quiet)
+        coarse.process(samples: block)
+        #expect(abs(coarse.latestSnapshot.kickOnset - peak) < 1e-4)
+    }
+
     @Test func analyzerDetectsSilenceForPermissionHealthWarning() {
         let dsp = AudioAnalyzerDSP()
         let silence = Array(repeating: Float(0), count: 32_768)

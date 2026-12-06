@@ -88,30 +88,40 @@ public final class BankFrameZeroCache: @unchecked Sendable {
 public final class VideoDeckPlayer: @unchecked Sendable {
     public let name: String
 
+    /// Guards everything below. A deck is loaded and stopped from the main thread (framing
+    /// edits, overlay pads, teardown) and from the render thread (clip switches), while the
+    /// render thread also syncs and samples it every frame. Recursive because the looper's
+    /// status observation fires inside `load` when the looper is ready at once.
+    private let stateLock = NSRecursiveLock()
+
     private let player = AVQueuePlayer()
     private var looper: AVPlayerLooper?
     /// One video output per looping replica. `AVPlayerLooper` plays *copies* of the template
     /// item, so an output attached to the template never receives frames; each replica needs
     /// its own. Only the replica currently playing produces new pixel buffers.
-    private let videoOutputs = OSAllocatedUnfairLock<[AVPlayerItemVideoOutput]>(initialState: [])
+    private var videoOutputs: [AVPlayerItemVideoOutput] = []
     /// Watches the current looper until its replicas exist.
     private var looperStatusObservation: NSKeyValueObservation?
     private var currentSlot: MediaSlot?
     /// The live camera this deck shows, when its slot is a camera instead of a file.
-    private let camera = OSAllocatedUnfairLock<CameraFeed?>(uncheckedState: nil)
-    private let framing = OSAllocatedUnfairLock<CameraFraming?>(initialState: nil)
+    private var camera: CameraFeed?
+    private var framing: CameraFraming?
+    /// False while a camera deck still shows the picture from before the camera's first frame.
+    private var showsCameraFrame = false
 
-    /// Mirror and zoom of the camera this deck shows; nil while it plays a file. Read on the
-    /// render thread with each frame.
-    public var cameraFraming: CameraFraming? { framing.withLock { $0 } }
+    /// Mirror and zoom of the camera picture this deck shows; nil while it plays a file, and
+    /// while it still shows the previous picture because the camera hasn't delivered a frame
+    /// (that picture isn't the camera's and must not be cropped or mirrored like it). Read on
+    /// the render thread after `copyLatestPixelBuffer`.
+    public var cameraFraming: CameraFraming? {
+        stateLock.withLock { showsCameraFrame ? framing : nil }
+    }
 
-    private var lastValidPixelBuffer: CVPixelBuffer?
+    // CVPixelBuffers are immutable IOSurface-backed frames; see BankFrameZeroCache.lock.
+    private var lastPixelBuffer: CVPixelBuffer?
     private var currentRate: Float = 1.0
     private var stutterAnchorTime: CMTime?
     private var lastStutterStep: Int = -1
-
-    // See BankFrameZeroCache.lock: immutable frames handed between threads, unchecked is safe.
-    private let pixelBufferLock = OSAllocatedUnfairLock<CVPixelBuffer?>(uncheckedState: nil)
 
     public init(name: String) {
         self.name = name
@@ -120,55 +130,63 @@ public final class VideoDeckPlayer: @unchecked Sendable {
         self.player.actionAtItemEnd = .none
     }
 
-    public var loadedSlot: MediaSlot? { currentSlot }
+    public var loadedSlot: MediaSlot? { stateLock.withLock { currentSlot } }
 
     /// Loads a `MediaSlot` (preferring its hardware-cached ProRes `.mov`) with instant Frame-0 handoff.
-    public func load(slot: MediaSlot, frameZeroFallback: CVPixelBuffer? = nil) {
-        currentSlot = slot
-        stutterAnchorTime = nil
-        lastStutterStep = -1
+    /// Returns false when the slot's file is missing: the deck then plays nothing, instead of
+    /// carrying on with the clip it had before.
+    @discardableResult
+    public func load(slot: MediaSlot, frameZeroFallback: CVPixelBuffer? = nil) -> Bool {
+        stateLock.withLock {
+            currentSlot = slot
+            stutterAnchorTime = nil
+            lastStutterStep = -1
+            showsCameraFrame = false
 
-        if let f0 = frameZeroFallback {
-            pixelBufferLock.withLockUnchecked { $0 = f0 }
-            lastValidPixelBuffer = f0
-        }
-
-        framing.withLock { $0 = slot.isCamera ? slot.framing : nil }
-        if let deviceID = slot.cameraDeviceID {
-            stopPlayer()
-            let feed = CameraFeed.acquire(deviceID: deviceID)
-            if let old = camera.withLockUnchecked({ c -> CameraFeed? in defer { c = feed }; return c }) {
-                CameraFeed.release(old)
+            if let f0 = frameZeroFallback {
+                lastPixelBuffer = f0
             }
-            return
+
+            framing = slot.isCamera ? slot.framing : nil
+            if let deviceID = slot.cameraDeviceID {
+                stopPlayer()
+                let old = camera
+                camera = CameraFeed.acquire(deviceID: deviceID)
+                if let old { CameraFeed.release(old) }
+                return true
+            }
+            releaseCamera()
+
+            let path = slot.cachedProResPath ?? slot.sourcePath
+            guard FileManager.default.fileExists(atPath: path) else {
+                stopPlayer()
+                if frameZeroFallback == nil { lastPixelBuffer = nil }
+                return false
+            }
+
+            let asset = AVURLAsset(url: URL(fileURLWithPath: path), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let template = AVPlayerItem(asset: asset)
+
+            stopPlayer()
+            let newLooper = AVPlayerLooper(player: player, templateItem: template)
+            looper = newLooper
+            // The looper creates its replicas asynchronously; attach an output to each once it's ready.
+            looperStatusObservation = newLooper.observe(\.status, options: [.initial, .new]) { [weak self] looper, _ in
+                guard looper.status == .ready, let self else { return }
+                self.stateLock.withLock {
+                    // Ignore a late callback from a looper that a newer load() has already replaced.
+                    guard looper === self.looper else { return }
+                    self.attachVideoOutputs(to: looper.loopingPlayerItems)
+                }
+            }
+            player.playImmediately(atRate: currentRate)
+            return true
         }
-        releaseCamera()
-
-        let path = slot.cachedProResPath ?? slot.sourcePath
-        let url = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: path) else { return }
-
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let template = AVPlayerItem(asset: asset)
-
-        player.pause()
-        looper?.disableLooping()
-        player.removeAllItems()
-
-        videoOutputs.withLock { $0 = [] }
-        let newLooper = AVPlayerLooper(player: player, templateItem: template)
-        self.looper = newLooper
-        // The looper creates its replicas asynchronously; attach an output to each once it's ready.
-        looperStatusObservation = newLooper.observe(\.status, options: [.initial, .new]) { [weak self] looper, _ in
-            // Ignore a late callback from a looper that a newer load() has already replaced.
-            guard looper.status == .ready, let self, looper === self.looper else { return }
-            self.attachVideoOutputs(to: looper.loopingPlayerItems)
-        }
-        player.playImmediately(atRate: currentRate)
     }
 
+    /// Call with `stateLock` held.
     private func attachVideoOutputs(to replicas: [AVPlayerItem]) {
-        let outputs = replicas.map { replica -> AVPlayerItemVideoOutput in
+        videoOutputs = replicas.map { replica -> AVPlayerItemVideoOutput in
             if let existing = replica.outputs.compactMap({ $0 as? AVPlayerItemVideoOutput }).first {
                 return existing
             }
@@ -176,7 +194,6 @@ public final class VideoDeckPlayer: @unchecked Sendable {
             replica.add(output)
             return output
         }
-        videoOutputs.withLock { $0 = outputs }
     }
 
     private static func makeVideoOutput() -> AVPlayerItemVideoOutput {
@@ -190,24 +207,30 @@ public final class VideoDeckPlayer: @unchecked Sendable {
     }
 
     public func stop() {
-        stopPlayer()
-        releaseCamera()
-        framing.withLock { $0 = nil }
-        currentSlot = nil
-        pixelBufferLock.withLockUnchecked { $0 = nil }
+        stateLock.withLock {
+            stopPlayer()
+            releaseCamera()
+            framing = nil
+            showsCameraFrame = false
+            currentSlot = nil
+            lastPixelBuffer = nil
+        }
     }
 
+    /// Call with `stateLock` held.
     private func stopPlayer() {
         looperStatusObservation = nil
         player.pause()
         looper?.disableLooping()
         looper = nil
         player.removeAllItems()
-        videoOutputs.withLock { $0 = [] }
+        videoOutputs = []
     }
 
+    /// Call with `stateLock` held.
     private func releaseCamera() {
-        if let old = camera.withLockUnchecked({ c -> CameraFeed? in defer { c = nil }; return c }) {
+        if let old = camera {
+            camera = nil
             CameraFeed.release(old)
         }
     }
@@ -219,59 +242,62 @@ public final class VideoDeckPlayer: @unchecked Sendable {
         speedMultiplier: Double = 1.0,
         stutterDivision: Double? = nil
     ) {
-        // A live camera has no tempo or loop to follow.
-        guard let slot = currentSlot, !slot.isCamera else { return }
+        stateLock.withLock {
+            // A live camera has no tempo or loop to follow.
+            guard let slot = currentSlot, !slot.isCamera else { return }
 
-        let targetRate = Float(BeatMath.playbackRate(
-            liveBPM: beat.bpm,
-            clipNativeBPM: slot.nativeBPM,
-            userSpeedMultiplier: speedMultiplier
-        ))
+            let targetRate = Float(BeatMath.playbackRate(
+                liveBPM: beat.bpm,
+                clipNativeBPM: slot.nativeBPM,
+                userSpeedMultiplier: speedMultiplier
+            ))
 
-        if abs(targetRate - currentRate) > 0.015 {
-            currentRate = targetRate
-            if player.timeControlStatus == .playing || player.rate > 0 {
-                player.rate = targetRate
+            if abs(targetRate - currentRate) > 0.015 {
+                currentRate = targetRate
+                if player.timeControlStatus == .playing || player.rate > 0 {
+                    player.rate = targetRate
+                }
             }
-        }
 
-        // Instant zero-stall stutter loop (possible because ProRes is 100% intra-frame)
-        if let div = stutterDivision, div > 0 {
-            if stutterAnchorTime == nil {
-                stutterAnchorTime = player.currentTime()
+            // Instant zero-stall stutter loop (possible because ProRes is 100% intra-frame)
+            if let div = stutterDivision, div > 0 {
+                if stutterAnchorTime == nil {
+                    stutterAnchorTime = player.currentTime()
+                }
+                let step = Int(floor(beat.beatPosition / div))
+                if step != lastStutterStep, let anchor = stutterAnchorTime {
+                    lastStutterStep = step
+                    player.seek(to: anchor, toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+            } else {
+                stutterAnchorTime = nil
+                lastStutterStep = -1
             }
-            let step = Int(floor(beat.beatPosition / div))
-            if step != lastStutterStep, let anchor = stutterAnchorTime {
-                lastStutterStep = step
-                player.seek(to: anchor, toleranceBefore: .zero, toleranceAfter: .zero)
-            }
-        } else {
-            stutterAnchorTime = nil
-            lastStutterStep = -1
         }
     }
 
     /// Samples the newest `IOSurface`-backed `CVPixelBuffer` for the current vsync host time.
-    /// Never blocks; returns the last valid frame if no new video frame arrived on this vsync.
+    /// Never waits for a frame; returns the last valid one if no new video frame arrived on this vsync.
     public func copyLatestPixelBuffer(forHostTime hostTime: CFTimeInterval) -> CVPixelBuffer? {
-        if let feed = camera.withLockUnchecked({ $0 }) {
-            // Until the camera's first frame: the previous picture, so a pad press never flashes black.
-            if let frame = feed.latestPixelBuffer() {
-                lastValidPixelBuffer = frame
-                return frame
+        stateLock.withLock {
+            if let feed = camera {
+                // Until the camera's first frame: the previous picture, so a pad press never
+                // flashes black. `cameraFraming` stays nil for it.
+                if let frame = feed.latestPixelBuffer() {
+                    lastPixelBuffer = frame
+                    showsCameraFrame = true
+                }
+                return lastPixelBuffer
             }
-            return pixelBufferLock.withLockUnchecked { $0 } ?? lastValidPixelBuffer
-        }
-        let outputs = videoOutputs.withLock { $0 }
-        for output in outputs {
-            let itemTime = output.itemTime(forHostTime: hostTime)
-            if itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime),
-               let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
-                lastValidPixelBuffer = buffer
-                pixelBufferLock.withLockUnchecked { $0 = buffer }
-                return buffer
+            for output in videoOutputs {
+                let itemTime = output.itemTime(forHostTime: hostTime)
+                if itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime),
+                   let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
+                    lastPixelBuffer = buffer
+                    return buffer
+                }
             }
+            return lastPixelBuffer
         }
-        return pixelBufferLock.withLockUnchecked { $0 } ?? lastValidPixelBuffer
     }
 }
