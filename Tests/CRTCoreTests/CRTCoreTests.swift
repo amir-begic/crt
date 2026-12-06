@@ -258,3 +258,20 @@ import Testing
         #expect(!loaded.midiMappings.isEmpty)
     }
 }
+
+@Suite struct CameraSlotTests {
+    @Test func cameraSlotRoundTripsAndOldSlotsStayFiles() throws {
+        let camera = MediaSlot.camera(deviceID: "0x1234-cam", name: "FaceTime HD Camera", padIndex: 5)
+        let decoded = try JSONDecoder().decode(MediaSlot.self, from: JSONEncoder().encode(camera))
+        #expect(decoded == camera)
+        #expect(decoded.isCamera)
+        #expect(decoded.nativeBPM == nil)
+
+        // Slots saved before cameras existed have no cameraDeviceID and stay clip files.
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+            MediaSlot(padIndex: 0, displayName: "clip", sourcePath: "/a.mov"))) as! [String: Any]
+        json.removeValue(forKey: "cameraDeviceID")
+        let old = try JSONDecoder().decode(MediaSlot.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(!old.isCamera)
+    }
+}

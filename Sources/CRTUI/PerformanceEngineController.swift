@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import CoreVideo
 import CRTAudio
@@ -71,6 +72,9 @@ public final class PerformanceEngineController: ObservableObject {
     @Published public private(set) var isWaitingForOutputDisplay = false
     @Published public var isLiveLocked: Bool = false
     @Published public var importStatusMessage: String? = nil
+    /// Cameras that can go on a clip or overlay pad; kept up to date as they come and go.
+    @Published public private(set) var cameras: [CameraDevice] = []
+    private var cameraObservers: [NSObjectProtocol] = []
 
     // Sets: `.crtset` files switched between live (see `switchToSet`).
     @Published public private(set) var setList: SetList =
@@ -172,6 +176,7 @@ public final class PerformanceEngineController: ObservableObject {
         clockManager.start(kind: clockSourceKind)
         midiEngine.start()
         startDisplayLink(displayID: CGMainDisplayID())
+        watchCameras()
 
         // Refresh SwiftUI meters & MIDI monitor at 30 Hz without touching the 60/120 Hz Metal thread
         uiPollTimer?.invalidate()
@@ -568,6 +573,53 @@ public final class PerformanceEngineController: ObservableObject {
             } catch {
                 importStatusMessage = "Import error: \(error.localizedDescription)"
             }
+        }
+    }
+
+    // MARK: - Camera Input
+
+    private func watchCameras() {
+        refreshCameras()
+        guard cameraObservers.isEmpty else { return }
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            cameraObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.refreshCameras() }
+            })
+        }
+    }
+
+    private func refreshCameras() {
+        cameras = CameraFeed.availableDevices()
+    }
+
+    /// Puts a live camera on a clip (A) or overlay (B) pad, asking for camera access the first
+    /// time. A pad that's playing switches to the camera at once.
+    public func assignCamera(_ camera: CameraDevice, toGroup group: KO2Group, padIndex: Int) {
+        guard !isLiveLocked else {
+            importStatusMessage = "Disable LIVE LOCK before changing pads"
+            return
+        }
+        guard group == .a || group == .b else { return }
+        Task {
+            guard await CameraFeed.requestAccess() else {
+                importStatusMessage = "Camera access is off: allow CRT in System Settings › Privacy & Security › Camera"
+                return
+            }
+            let slot = MediaSlot.camera(deviceID: camera.id, name: camera.name, padIndex: padIndex)
+            if group == .a {
+                preset.clipSlots.removeAll { $0.padIndex == padIndex }
+                preset.clipSlots.append(slot)
+            } else {
+                preset.overlaySlots.removeAll { $0.padIndex == padIndex }
+                preset.overlaySlots.append(slot)
+            }
+            syncPresetToBridge()
+            if group == .a, activeClipPad == padIndex {
+                executeClipSwitch(toPadIndex: padIndex)
+            } else if group == .b, activeOverlayPad == padIndex {
+                overlayDeck.load(slot: slot)
+            }
+            importStatusMessage = "Camera on pad: \(camera.name)"
         }
     }
 

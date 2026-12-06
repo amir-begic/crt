@@ -46,6 +46,19 @@ public struct MediaSlot: Identifiable, Codable, Equatable, Sendable {
     public var frameRate: Double
     public var durationSeconds: Double
     public var thumbnailPath: String?
+    /// Set for a live camera instead of a file: the capture device's `uniqueID`. The paths are
+    /// then empty and the BPM, loop and duration fields don't apply.
+    public var cameraDeviceID: String?
+
+    public var isCamera: Bool { cameraDeviceID != nil }
+
+    /// A pad that shows a live camera.
+    public static func camera(deviceID: String, name: String, padIndex: Int) -> MediaSlot {
+        var slot = MediaSlot(padIndex: padIndex, displayName: name, sourcePath: "",
+                             nativeBPM: nil, loopBars: nil, frameRate: 30, durationSeconds: 0)
+        slot.cameraDeviceID = deviceID
+        return slot
+    }
 
     public init(
         id: UUID = UUID(),

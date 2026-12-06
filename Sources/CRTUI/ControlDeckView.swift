@@ -494,7 +494,7 @@ public struct ControlDeckView: View {
             PadKey(
                 keyCap: keyCap,
                 title: slot?.displayName.lowercased() ?? "empty",
-                subtitle: slot.map { "\(Int($0.nativeBPM ?? 128)) bpm" } ?? "click to load",
+                subtitle: slot.map { $0.isCamera ? "live camera" : "\(Int($0.nativeBPM ?? 128)) bpm" } ?? "click to load",
                 thumbnailPath: slot?.thumbnailPath,
                 isEmpty: slot == nil,
                 state: engine.activeClipPad == padIndex ? .lit : (engine.queuedClipPad == padIndex ? .queued : .idle)
@@ -508,6 +508,7 @@ public struct ControlDeckView: View {
             }
             .contextMenu {
                 Button("load / replace clip…") { engine.importVideo(forGroup: .a, padIndex: padIndex) }
+                cameraMenu(group: .a, padIndex: padIndex)
                 Button("midi learn pad") { engine.armMIDILearn(for: .triggerClipPad(padIndex), mode: .latch, label: "Clip Pad \(keyCap)") }
             }
 
@@ -516,7 +517,7 @@ public struct ControlDeckView: View {
             PadKey(
                 keyCap: keyCap,
                 title: slot?.displayName.lowercased() ?? "empty",
-                subtitle: slot != nil ? "prores 4444" : "click to load alpha",
+                subtitle: slot.map { $0.isCamera ? "live camera" : "prores 4444" } ?? "click to load alpha",
                 thumbnailPath: slot?.thumbnailPath,
                 isEmpty: slot == nil,
                 state: engine.activeOverlayPad == padIndex ? .lit : .idle
@@ -530,6 +531,7 @@ public struct ControlDeckView: View {
             }
             .contextMenu {
                 Button("load / replace overlay…") { engine.importVideo(forGroup: .b, padIndex: padIndex) }
+                cameraMenu(group: .b, padIndex: padIndex)
                 Button("midi learn pad") { engine.armMIDILearn(for: .toggleOverlayPad(padIndex), mode: .toggle, label: "Overlay Pad \(keyCap)") }
             }
 
@@ -577,6 +579,21 @@ public struct ControlDeckView: View {
             case .toggleAutopilot: autopilotPad(keyCap: keyCap)
             case .cleanOutput: cleanPad(keyCap: keyCap)
             default: scenePad(keyCap: keyCap, padIndex: padIndex)
+            }
+        }
+    }
+
+    /// "use camera ›" in a clip or overlay pad's menu: one entry per connected camera.
+    @ViewBuilder
+    private func cameraMenu(group: KO2Group, padIndex: Int) -> some View {
+        Menu("use camera") {
+            if engine.cameras.isEmpty {
+                Text("no camera connected")
+            }
+            ForEach(engine.cameras) { camera in
+                Button(camera.name.lowercased()) {
+                    engine.assignCamera(camera, toGroup: group, padIndex: padIndex)
+                }
             }
         }
     }

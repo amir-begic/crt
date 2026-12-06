@@ -24,6 +24,7 @@
 4. **Media (`CRTMedia`)**
    - `ProResCacheManager` transcodes imported clips in the background (`utility` QoS) with `AVAssetReader` / `AVAssetWriter` to intra-frame **ProRes 422 LT/Proxy** (decks) or **ProRes 4444** (overlays with alpha), and makes a thumbnail. LIVE LOCK refuses new transcodes.
    - `VideoDeckPlayer` plays a slot with `AVPlayer` + `AVPlayerLooper`. Frames come from `AVPlayerItemVideoOutput` as IOSurface-backed 8-bit BGRA `CVPixelBuffer`s.
+   - A clip or overlay pad can hold a live camera instead of a file (`MediaSlot.cameraDeviceID`, set from the pad's right-click menu). `CameraFeed` runs one `AVCaptureSession` per camera, shared by every deck showing it, and keeps only the newest BGRA IOSurface frame, so the decks, blends and FX treat it like a clip. A camera that's unplugged leaves its last frame on screen and is picked up again when it comes back.
    - `BankFrameZeroCache` decodes each slot's first frame ahead of time, so a clip switch shows the new picture immediately; motion follows once the new player item is ready. Beat stutter re-seeks the player, so loop points can land a few ms late.
    - `TestKitGenerator` writes the labelled test media for the `--test-kit` launch flag.
 
