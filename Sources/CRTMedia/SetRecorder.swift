@@ -256,10 +256,30 @@ public final class SetRecorder: AudioRecordingSink, @unchecked Sendable {
         }
         let pts = CMTime(value: CMTimeValue(((audioStart ?? start) * rate).rounded()) + audioFramesWritten,
                          timescale: CMTimeScale(rate))
-        audioFramesWritten += Int64(frames)
+        // Only what reaches the track counts: a buffer the encoder didn't take leaves the sound
+        // behind, and the next buffers make up for it with silence.
         guard audioInput.isReadyForMoreMediaData,
-              let sample = Self.makeAudioSample(samples, frames: frames, format: audioFormat, pts: pts, rate: rate) else { return }
-        audioInput.append(sample)
+              let sample = Self.makeAudioSample(samples, frames: frames, format: audioFormat, pts: pts, rate: rate),
+              audioInput.append(sample) else { return }
+        audioFramesWritten += Int64(frames)
+    }
+
+    /// For tests that record faster than real time: waits until everything handed over so far
+    /// is written, the encoders take more and a frame buffer is free.
+    func drain() {
+        queue.sync {
+            while let writer, writer.status == .writing,
+                  videoInput?.isReadyForMoreMediaData == false || audioInput?.isReadyForMoreMediaData == false {
+                usleep(500)
+            }
+        }
+        guard let pool = pool.withLockUnchecked({ $0 }) else { return }
+        let aux = [kCVPixelBufferPoolAllocationThresholdKey as String: Self.maxBuffersInFlight] as CFDictionary
+        for _ in 0..<4000 {
+            var buffer: CVPixelBuffer?
+            if CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, aux, &buffer) == kCVReturnSuccess { return }
+            usleep(500)
+        }
     }
 
     private static func makeAudioSample(_ samples: [Float], frames: Int, format: CMAudioFormatDescription,

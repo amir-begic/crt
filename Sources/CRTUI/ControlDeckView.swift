@@ -141,6 +141,15 @@ public struct ControlDeckView: View {
             autopilotKey
             cleanKey
             recordKey
+            if let disk = engine.recordingDisk {
+                Text(disk.text)
+                    .font(T.legend)
+                    .monospacedDigit()
+                    .foregroundStyle(disk.isLow ? P.orange : P.inkSecondary)
+                    .fixedSize()
+                    .help("Size of the recording so far and free space on its disk. The recording stops by itself when the disk is almost full.")
+                    .accessibilityLabel("recording size and free disk space")
+            }
 
             KeyMenu(
                 legend: "clock",

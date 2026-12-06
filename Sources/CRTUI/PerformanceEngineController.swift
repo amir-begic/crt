@@ -76,6 +76,9 @@ public final class PerformanceEngineController: ObservableObject {
     @Published public private(set) var cameras: [CameraDevice] = []
     /// The recording in progress, if any (its file and when it started).
     @Published public private(set) var recording: (url: URL, startedAt: Date)? = nil
+    /// The recording's file size so far and the free disk space, refreshed while recording.
+    @Published public private(set) var recordingDisk: RecordingDiskStatus? = nil
+    private var recordingDiskTimer: Timer?
     private var recorder: SetRecorder?
     private let recordCCWasHigh = OSAllocatedUnfairLock(initialState: false)
     private var cameraObservers: [NSObjectProtocol] = []
@@ -473,6 +476,7 @@ public final class PerformanceEngineController: ObservableObject {
             audioEngine.setRecordingSink(nil)
             recorder.finishAndWait()
             self.recorder = nil
+            recordingDiskTimer?.invalidate()
         }
     }
 
@@ -606,9 +610,8 @@ public final class PerformanceEngineController: ObservableObject {
         guard recorder == nil else { return }
         let folder = Self.recordingsFolder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        if let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage, free < Self.minimumFreeBytesToRecord {
-            importStatusMessage = "Not recording: only \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file)) free on disk"
+        if let free = RecordingDiskStatus.freeBytes(in: folder), free < Self.minimumFreeBytesToRecord {
+            importStatusMessage = "Not recording: only \(RecordingDiskStatus.format(free)) free on disk"
             return
         }
         let stamp = Self.recordingDateFormatter.string(from: Date())
@@ -627,31 +630,61 @@ public final class PerformanceEngineController: ObservableObject {
                     self.audioEngine.setRecordingSink(nil)
                     self.recorder = nil
                     self.recording = nil
+                    self.stopWatchingRecordingDisk()
                     self.importStatusMessage = error.localizedDescription
                 } else {
                     self.renderEngine.setRecorder(recorder)
+                    self.watchRecordingDisk(url)
                     self.importStatusMessage = "Recording: \(url.lastPathComponent)"
                 }
             }
         }
     }
 
+    /// How often the file size and free space are read while recording.
+    static let recordingDiskInterval: TimeInterval = 2
+
+    private func watchRecordingDisk(_ url: URL) {
+        recordingDiskTimer?.invalidate()
+        recordingDisk = RecordingDiskStatus.read(recordingAt: url)
+        recordingDiskTimer = Timer.scheduledTimer(withTimeInterval: Self.recordingDiskInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.recordingDiskChanged(RecordingDiskStatus.read(recordingAt: url)) }
+        }
+    }
+
+    private func stopWatchingRecordingDisk() {
+        recordingDiskTimer?.invalidate()
+        recordingDiskTimer = nil
+        recordingDisk = nil
+    }
+
+    /// Stops the recording while there is still room to close the file.
+    func recordingDiskChanged(_ status: RecordingDiskStatus) {
+        guard recorder != nil else { return }
+        recordingDisk = status
+        if status.mustStop { stopRecording(diskFull: true) }
+    }
+
     public func stopRecording() {
+        stopRecording(diskFull: false)
+    }
+
+    private func stopRecording(diskFull: Bool) {
         guard let recorder else { return }
         renderEngine.setRecorder(nil)
         audioEngine.setRecordingSink(nil)
         self.recorder = nil
         recording = nil
+        stopWatchingRecordingDisk()
         recorder.finish { [weak self] result in
             Task { @MainActor in
                 switch result {
                 case .success(let summary):
-                    let size = (try? summary.url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map {
-                        ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)
-                    } ?? "?"
+                    let size = RecordingDiskStatus.format(RecordingDiskStatus.read(recordingAt: summary.url).fileBytes)
                     var message = "Saved recording: \(summary.url.lastPathComponent) (\(size))"
                     if !summary.hasAudio { message += ", no audio" }
                     if summary.droppedFrames > 0 { message += ", \(summary.droppedFrames) frames dropped" }
+                    if diskFull { message += ". Stopped: the disk is almost full" }
                     self?.importStatusMessage = message
                 case .failure(let error):
                     self?.importStatusMessage = "Recording failed: \(error.localizedDescription)"
