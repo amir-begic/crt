@@ -82,6 +82,11 @@ public final class SetRecorder: AudioRecordingSink, @unchecked Sendable {
     /// picture only.
     public func start(waitForAudio: TimeInterval = 0.3, completion: @escaping @Sendable (Error?) -> Void) {
         queue.asyncAfter(deadline: .now() + waitForAudio) { [self] in
+            // Stopped again before the wait was over: don't create a file nobody will close.
+            guard !finished else {
+                completion(RecorderError.cannotStart("stopped before it started"))
+                return
+            }
             do {
                 try setUpWriter(audio: seenAudio.withLock { $0 })
                 completion(nil)

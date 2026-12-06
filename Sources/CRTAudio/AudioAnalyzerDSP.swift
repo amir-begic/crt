@@ -141,6 +141,9 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
         var didUpdate = false
         let n = Self.fftSize
         let blockEnd = blockEndUptime ?? ProcessInfo.processInfo.systemUptime
+        // The strongest transient of each kind over the hops in this block (see below).
+        var hops = 0
+        var kickPeak: Float = 0, snarePeak: Float = 0, hatPeak: Float = 0, dropPeak: Float = 0, levelPeak: Float = 0
 
         for i in 0..<count {
             ringBuffer[ringWriteIndex] = samples[i]
@@ -152,12 +155,29 @@ public final class AudioAnalyzerDSP: @unchecked Sendable {
                 samplesSinceLastHop = 0
                 analyzeCurrentWindow(sampleRate: sampleRate, timestamp: timestamp)
                 didUpdate = true
+                hops += 1
+                kickPeak = max(kickPeak, latestSnapshot.kickOnset)
+                snarePeak = max(snarePeak, latestSnapshot.snareOnset)
+                hatPeak = max(hatPeak, latestSnapshot.hiHatOnset)
+                dropPeak = max(dropPeak, latestSnapshot.dropImpulse)
+                levelPeak = max(levelPeak, latestSnapshot.peak)
                 let frameTime = blockEnd - Double(count - 1 - i) / sampleRate
                 let frameRate = sampleRate / Double(Self.hopSize)
                 onsetHistory?.push(lastOnsetStrength, frameTime: frameTime, frameRate: frameRate)
                 beatFeatures?.push(kick: lastKickTrigger, snare: lastSnareTrigger, bass: lastBassLevel,
                                    frameTime: frameTime, frameRate: frameRate)
             }
+        }
+        // The caller publishes one snapshot per block. Line-in delivers blocks of many hops
+        // (AVAudioEngine hands a tap about 100 ms whatever size is asked for), and the onset
+        // envelopes decay within a few hops, so the last hop alone would miss a kick from
+        // earlier in the block. Hold each transient at its strongest value in the block.
+        if hops > 1 {
+            latestSnapshot.kickOnset = kickPeak
+            latestSnapshot.snareOnset = snarePeak
+            latestSnapshot.hiHatOnset = hatPeak
+            latestSnapshot.dropImpulse = dropPeak
+            latestSnapshot.peak = levelPeak
         }
         return didUpdate
     }

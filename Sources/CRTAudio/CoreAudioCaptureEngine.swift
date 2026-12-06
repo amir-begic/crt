@@ -292,6 +292,11 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
 
     // MARK: - Hardware Input (CDJ Mixer Rec Out / Line-In / BlackHole)
 
+    /// Frames in the last block the line-in tap delivered (0 before the first). The tap asks
+    /// for 256 but AVAudioEngine decides; this is what it actually gives, for diagnostics.
+    public var lineInBlockSize: Int { lineInBlockFrames.withLock { $0 } }
+    private let lineInBlockFrames = OSAllocatedUnfairLock(initialState: 0)
+
     private func startHardwareInput() {
         let engine = AVAudioEngine()
         let input = engine.inputNode
@@ -304,6 +309,7 @@ public final class CoreAudioCaptureEngine: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 256, format: format) { [weak self] buffer, time in
             guard let self = self, let chData = buffer.floatChannelData else { return }
             let frameCount = Int(buffer.frameLength)
+            self.lineInBlockFrames.withLock { $0 = frameCount }
             if let sink = self.recordingSink.withLock({ $0 }) {
                 sink.appendAudio(buffer.audioBufferList, frames: frameCount, format: format.streamDescription.pointee)
             }
