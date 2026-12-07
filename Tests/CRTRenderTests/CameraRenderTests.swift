@@ -34,13 +34,16 @@ import Testing
         return pb
     }
 
-    /// A look with nothing on top of the decks, so the output is the deck picture.
+    /// A look with nothing on top of the decks, so the output is the deck picture. Nothing in it
+    /// moves with the clock either (the liquid warp does), so two renders can be compared however
+    /// long the machine takes between them.
     static func plainLook() -> MasterShaderParams {
         var look = MasterShaderParams()
         look.proceduralOpacity = 0
         look.feedbackDecay = 0
         look.crtIntensity = 0
         look.chromaticAberration = 0
+        look.liquidWarp = 0
         look.bloomAmount = 0
         return look
     }
